@@ -1,0 +1,654 @@
+// #BlastWA_Jord — website panel (GitHub Pages + Firebase)
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import {
+  getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
+  setPersistence, browserLocalPersistence, browserSessionPersistence,
+} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import {
+  getFirestore, doc, onSnapshot, setDoc, getDoc, deleteDoc, collection, query, orderBy, limit,
+} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { firebaseConfig } from './firebase-config.js';
+
+const fb = initializeApp(firebaseConfig);
+const auth = getAuth(fb);
+const db = getFirestore(fb);
+
+const $ = (id) => document.getElementById(id);
+const $$ = (sel) => [...document.querySelectorAll(sel)];
+const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const J = (v, d) => { try { return v ? JSON.parse(v) : d; } catch { return d; } };
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const isMobile = () => matchMedia('(max-width: 760px)').matches;
+const mmss = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const today = () => new Date().toLocaleDateString('sv');
+const hourKey = () => today() + ' ' + String(new Date().getHours()).padStart(2, '0');
+
+// ---------- dokumen Firestore ----------
+const R = {
+  control: doc(db, 'bj', 'control'),
+  job: doc(db, 'bj', 'job'),
+  run: doc(db, 'bj', 'run'),
+  status: doc(db, 'bj', 'status'),
+  lists: doc(db, 'bj', 'lists'),
+};
+
+const DEF = {
+  dmin: 30, dmax: 70, restEveryMin: 20, restEveryMax: 30, restMinMin: 5, restMinMax: 15,
+  perHour: 60, daily: 200, workOn: true, workStart: '09:00', workEnd: '22:00',
+  typing: true, dedupe: true, requirePanel: true,
+  notifChrome: true, notifHP: true, sound: true, remindMin: 10,
+};
+const PRESETS = {
+  aman: { dmin: 60, dmax: 120, restEveryMin: 15, restEveryMax: 20, restMinMin: 10, restMinMax: 20, perHour: 30, daily: 50 },
+  normal: { dmin: 30, dmax: 70, restEveryMin: 20, restEveryMax: 30, restMinMin: 5, restMinMax: 15, perHour: 60, daily: 200 },
+  cepat: { dmin: 20, dmax: 40, restEveryMin: 30, restEveryMax: 40, restMinMin: 3, restMinMax: 8, perHour: 100, daily: 300 },
+};
+
+let S = { ...DEF };            // pengaturan
+let job = null, run = null, status = {}, lists = { templates: [], blacklist: [], draft: {} };
+let hist = [];
+let draft = { list: '', template: '', name: '', mode: 'text', images: [] };
+let unsub = [];
+let view = 'kontak', filter = 'all', q = '', viewingHist = null;
+let pvIndex = 0;
+const fullImg = new Map();
+
+// ================= TOAST =================
+let tT;
+function toast(t, err) {
+  const el = $('toast'); el.textContent = t; el.className = 'show' + (err ? ' err' : '');
+  clearTimeout(tT); tT = setTimeout(() => (el.className = ''), 3800);
+}
+
+// ================= LOGIN =================
+$('loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('lErr').textContent = ''; $('lBtn').disabled = true; $('lBtn').textContent = 'Memproses...';
+  try {
+    await setPersistence(auth, $('lKeep').checked ? browserLocalPersistence : browserSessionPersistence);
+    await signInWithEmailAndPassword(auth, $('lEmail').value.trim(), $('lPass').value);
+    $('lPass').value = '';
+  } catch (err) {
+    const c = err.code || '';
+    $('lErr').textContent = c.includes('invalid') || c.includes('wrong-password') || c.includes('user-not-found')
+      ? 'Email atau password salah.' : c.includes('too-many') ? 'Terlalu banyak percobaan, coba lagi nanti.' : 'Gagal masuk: ' + (err.message || c);
+  } finally { $('lBtn').disabled = false; $('lBtn').textContent = 'Masuk'; }
+});
+$('btnLogout').onclick = async () => { if (confirm('Keluar dari panel?')) await signOut(auth); };
+
+onAuthStateChanged(auth, (user) => {
+  unsub.forEach((u) => u()); unsub = [];
+  $('vLogin').classList.toggle('hide', !!user);
+  $('vApp').classList.toggle('hide', !user);
+  if (!user) return;
+  $('who').textContent = user.email;
+  subscribe();
+});
+
+function onErr(e) {
+  console.error(e);
+  if (String(e.code).includes('permission-denied')) toast('Akses database ditolak. Pastikan aturan Firestore (Rules) sudah dipasang.', true);
+}
+
+function subscribe() {
+  unsub.push(onSnapshot(R.control, (s) => {
+    const d = s.data() || {};
+    S = { ...DEF, ...J(d.settings, {}) };
+    renderSettings(); renderEstimate(); renderBanner();
+  }, onErr));
+  unsub.push(onSnapshot(R.job, (s) => { job = J((s.data() || {}).data, null); renderAll(); }, onErr));
+  unsub.push(onSnapshot(R.run, (s) => { run = J((s.data() || {}).data, null); renderAll(); }, onErr));
+  unsub.push(onSnapshot(R.status, (s) => {
+    const d = s.data() || {};
+    status = { laptopAt: d.laptopAt || 0, wa: J(d.wa, {}), unread: J(d.unread, []), unreadAt: d.unreadAt || 0 };
+    renderPills(); renderChats(); notifyHP(); renderBanner();
+  }, onErr));
+  unsub.push(onSnapshot(R.lists, (s) => {
+    const d = s.data() || {};
+    lists = { templates: J(d.templates, []), blacklist: J(d.blacklist, []), draft: J(d.draft, null) };
+    if (lists.draft && (!draft.at || (lists.draft.savedBy !== deviceId && lists.draft.at > draft.at))) applyDraft(lists.draft);
+    renderTemplates(); renderBlacklist(); renderCheck();
+  }, onErr));
+  unsub.push(onSnapshot(query(collection(db, 'bjhist'), orderBy('createdAt', 'desc'), limit(30)), (s) => {
+    hist = s.docs.map((d) => J(d.data().data, null)).filter(Boolean);
+    renderHist(); renderCheck();
+  }, onErr));
+  panelBeat();
+}
+
+// ================= HEARTBEAT PANEL =================
+const deviceId = (() => { try { let d = localStorage.getItem('bj_dev'); if (!d) { d = uid(); localStorage.setItem('bj_dev', d); } return d; } catch { return uid(); } })();
+function panelBeat() {
+  if (!auth.currentUser || document.visibilityState !== 'visible') return;
+  setDoc(R.control, { panelAt: Date.now() }, { merge: true }).catch(() => {});
+}
+setInterval(panelBeat, 30000);
+document.addEventListener('visibilitychange', panelBeat);
+
+// ================= NAVIGASI =================
+function go(v) {
+  view = v;
+  $$('.view').forEach((el) => el.classList.toggle('on', el.dataset.view === v));
+  $$('[data-v]').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
+  try { localStorage.setItem('bj_view', v); } catch {}
+  if (v === 'pesan') renderPreview();
+}
+$$('[data-v]').forEach((b) => (b.onclick = () => go(b.dataset.v)));
+go((() => { try { return localStorage.getItem('bj_view') || 'kontak'; } catch { return 'kontak'; } })());
+
+// ================= UTIL KONTAK & PESAN =================
+function normPhone(raw) {
+  let d = String(raw).replace(/\D/g, '');
+  if (d.startsWith('0')) d = '62' + d.slice(1);
+  else if (d.startsWith('8')) d = '62' + d;
+  return d;
+}
+function parseList(text) {
+  const seen = new Set(), out = [], bad = [];
+  String(text || '').split(/\r?\n/).forEach((line) => {
+    line = line.trim(); if (!line) return;
+    const [p, ...rest] = line.split(/[,;\t]/);
+    const phone = normPhone(p);
+    if (phone.length < 10 || phone.length > 15) { bad.push(line); return; }
+    if (seen.has(phone)) return;
+    seen.add(phone);
+    out.push({ p: phone, n: rest.join(' ').replace(/^"|"$/g, '').trim() });
+  });
+  return { out, bad };
+}
+function spin(t) {
+  let prev;
+  do { prev = t; t = t.replace(/\{([^{}]*\|[^{}]*)\}/g, (_, o) => { const a = o.split('|'); return a[Math.floor(Math.random() * a.length)]; }); } while (t !== prev);
+  return t;
+}
+const render = (tpl, c) => spin(tpl || '').replace(/\{nama\}/gi, c.n || 'bosku').replace(/\{nomor\}/gi, c.p);
+
+function sentBefore(name) {
+  const key = String(name || '').trim().toLowerCase();
+  const set = new Set();
+  if (!key) return set;
+  for (const h of hist) if (String(h.name || '').trim().toLowerCase() === key) for (const l of h.log || []) if (l.s === 'ok') set.add(l.p);
+  if (job && run && run.jobId === job.id && String(job.name || '').trim().toLowerCase() === key) for (const l of run.log || []) if (l.s === 'ok') set.add(l.p);
+  return set;
+}
+function computeTargets() {
+  const { out, bad } = parseList(draft.list);
+  const bl = new Set((lists.blacklist || []).map(normPhone));
+  const dup = S.dedupe ? sentBefore(draft.name) : new Set();
+  let nBl = 0, nDup = 0;
+  const items = [];
+  for (const c of out) {
+    if (bl.has(c.p)) { nBl++; continue; }
+    if (dup.has(c.p)) { nDup++; continue; }
+    items.push(c);
+  }
+  return { items, valid: out.length, bad: bad.length, nBl, nDup };
+}
+
+// ================= DRAFT (tersinkron antar perangkat) =================
+let draftT;
+function saveDraft() {
+  draft.at = Date.now(); draft.savedBy = deviceId;
+  clearTimeout(draftT);
+  draftT = setTimeout(() => setDoc(R.lists, { draft: JSON.stringify(draft) }, { merge: true }).catch(onErr), 1200);
+}
+function applyDraft(d) {
+  draft = { list: '', template: '', name: '', mode: 'text', images: [], ...d };
+  if (document.activeElement !== $('list')) $('list').value = draft.list;
+  if (document.activeElement !== $('template')) $('template').value = draft.template;
+  if (document.activeElement !== $('jobName')) $('jobName').value = draft.name;
+  renderMode(); renderThumbs(); renderCheck(); renderPreview(); renderEstimate();
+}
+
+// ================= TAB KONTAK =================
+$('list').addEventListener('input', () => { draft.list = $('list').value; saveDraft(); renderCheck(); renderEstimate(); });
+$('fileCsv').addEventListener('change', async (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  const lines = (await f.text()).split(/\r?\n/).filter((l) => /\d{6,}/.test(l));
+  $('list').value = ($('list').value.trim() ? $('list').value.trim() + '\n' : '') + lines.join('\n');
+  draft.list = $('list').value; saveDraft(); renderCheck(); renderEstimate();
+  toast(`${lines.length} baris ditambahkan dari file.`); e.target.value = '';
+});
+$('btnClear').onclick = () => { if ($('list').value && confirm('Kosongkan daftar nomor?')) { $('list').value = ''; draft.list = ''; saveDraft(); renderCheck(); renderEstimate(); } };
+
+function renderCheck() {
+  const t = computeTargets();
+  $('ckValid').textContent = t.valid; $('ckBad').textContent = t.bad; $('ckBl').textContent = t.nBl; $('ckDup').textContent = t.nDup;
+  $('ckSend').textContent = t.items.length;
+  $('count').textContent = `${t.valid} nomor` + (t.bad ? ` · ${t.bad} salah` : '');
+  $('tbKontak').textContent = t.items.length;
+  $('ckNote').textContent = S.dedupe ? (draft.name ? `Cek dobel memakai nama blast "${draft.name}".` : 'Isi "Nama blast" di tab Pesan & Foto supaya cek kirim dobel aktif.') : 'Cek kirim dobel sedang dimatikan (tab Pengaturan).';
+  if (!run || !run.running) renderBanner();
+}
+function renderBlacklist() {
+  const bl = lists.blacklist || [];
+  $('blInfo').textContent = `${bl.length} nomor tidak akan pernah dikirimi.`;
+  if (document.activeElement !== $('blList')) $('blList').value = bl.join('\n');
+}
+$('btnBlSave').onclick = async () => {
+  const arr = [...new Set($('blList').value.split(/\r?\n/).map((l) => normPhone(l.split(/[,;\t]/)[0])).filter((p) => p.length >= 10 && p.length <= 15))];
+  await setDoc(R.lists, { blacklist: JSON.stringify(arr) }, { merge: true }).catch(onErr);
+  toast(`Blacklist disimpan (${arr.length} nomor).`);
+};
+
+// ================= TAB PESAN & FOTO =================
+$('jobName').addEventListener('input', () => { draft.name = $('jobName').value; saveDraft(); renderCheck(); });
+$('template').addEventListener('input', () => { draft.template = $('template').value; saveDraft(); renderPreview(); $('tplLen').textContent = `${draft.template.length} karakter`; });
+$$('[data-ins]').forEach((b) => (b.onclick = () => {
+  const ta = $('template'), s = ta.selectionStart ?? ta.value.length, e = ta.selectionEnd ?? s;
+  ta.value = ta.value.slice(0, s) + b.dataset.ins + ta.value.slice(e);
+  ta.focus(); ta.selectionStart = ta.selectionEnd = s + b.dataset.ins.length;
+  ta.dispatchEvent(new Event('input'));
+}));
+
+function renderMode() {
+  $$('#mode button').forEach((b) => b.classList.toggle('on', b.dataset.m === draft.mode));
+}
+$$('#mode button').forEach((b) => (b.onclick = () => { draft.mode = b.dataset.m; saveDraft(); renderMode(); renderPreview(); }));
+
+// --- foto ---
+function compress(file, maxSide, quality) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      resolve(c.toDataURL('image/jpeg', quality));
+    };
+    img.onerror = () => reject(new Error('Gambar tidak bisa dibaca'));
+    img.src = URL.createObjectURL(file);
+  });
+}
+async function addImages(files) {
+  files = [...files].filter((f) => f.type.startsWith('image/'));
+  for (const f of files) {
+    if ((draft.images || []).length >= 3) { toast('Maksimal 3 foto.', true); break; }
+    try {
+      toast('Mengunggah foto...');
+      let data = await compress(f, 1280, 0.82);
+      if (data.length > 900000) data = await compress(f, 1024, 0.7);
+      const thumb = await compress(f, 240, 0.7);
+      const id = uid();
+      await setDoc(doc(db, 'bjimg', id), { data, name: f.name, createdAt: Date.now() });
+      fullImg.set(id, data);
+      draft.images = [...(draft.images || []), { id, name: f.name, thumb }];
+      if (draft.mode === 'text') draft.mode = 'both';
+      saveDraft(); renderThumbs(); renderMode(); renderPreview();
+      toast('Foto ditambahkan ✅');
+    } catch (e) { toast('Gagal menambah foto: ' + e.message, true); }
+  }
+}
+$('fileImg').addEventListener('change', (e) => { addImages(e.target.files); e.target.value = ''; });
+const drop = $('drop');
+['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add('drag'); }));
+['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove('drag'); }));
+drop.addEventListener('drop', (e) => addImages(e.dataTransfer.files));
+
+function renderThumbs() {
+  const imgs = draft.images || [];
+  $('thumbs').innerHTML = imgs.map((im, i) => `<div class="thumb" style="background-image:url('${im.thumb}')"><button class="x" data-rm="${i}">✕</button><span class="tag">${esc(im.name)}</span></div>`).join('');
+  $$('[data-rm]').forEach((b) => (b.onclick = async () => {
+    const im = imgs[+b.dataset.rm];
+    draft.images = imgs.filter((_, k) => k !== +b.dataset.rm);
+    if (!draft.images.length && draft.mode !== 'text') draft.mode = 'text';
+    saveDraft(); renderThumbs(); renderMode(); renderPreview();
+    const inUse = job && run && run.running && (job.images || []).includes(im.id);
+    if (!inUse) deleteDoc(doc(db, 'bjimg', im.id)).catch(() => {});
+  }));
+  $('addImg').classList.toggle('hide', imgs.length >= 3);
+  $('imgInfo').textContent = imgs.length ? `${imgs.length} foto · tiap kontak dapat 1 foto acak · foto sudah dikecilkan otomatis` : 'Belum ada foto. Maks 3 foto, tiap kontak dapat 1 foto acak. Foto otomatis dikecilkan.';
+}
+
+async function getFull(id) {
+  if (fullImg.has(id)) return fullImg.get(id);
+  const s = await getDoc(doc(db, 'bjimg', id));
+  const d = s.exists() ? s.data().data : null;
+  if (d) fullImg.set(id, d);
+  return d;
+}
+
+async function renderPreview() {
+  const { out } = parseList(draft.list);
+  const c = out.length ? out[pvIndex % out.length] : { p: '6281234567890', n: 'Budi' };
+  $('pvAv').textContent = (c.n || '#').charAt(0).toUpperCase();
+  $('pvName').textContent = c.n || '+' + c.p; $('pvNum').textContent = c.p;
+  $('pvInfo').textContent = out.length ? `Contoh untuk kontak ${(pvIndex % out.length) + 1} dari ${out.length}` : 'Contoh (daftar nomor masih kosong)';
+  const useImg = draft.mode !== 'text' && (draft.images || []).length;
+  const useTxt = draft.mode !== 'image';
+  const txt = useTxt ? render(draft.template, c) : '';
+  const im = useImg ? draft.images[Math.floor(Math.random() * draft.images.length)] : null;
+  const time = new Date().toTimeString().slice(0, 5).replace(':', '.');
+  if (!txt && !im) { $('pvBub').className = 'bub empty'; $('pvBub').textContent = 'Tulis pesan atau tambah foto untuk melihat preview.'; return; }
+  $('pvBub').className = 'bub';
+  $('pvBub').innerHTML = (im ? `<img src="${im.thumb}" alt="">` : '') + (txt ? `<p>${esc(txt)}</p>` : '') + `<div class="tm">${time} ✓✓</div>`;
+  if (im) { const full = await getFull(im.id).catch(() => null); const el = $('pvBub').querySelector('img'); if (full && el) el.src = full; }
+}
+$('btnShuffle').onclick = () => { pvIndex++; renderPreview(); };
+
+// --- template tersimpan ---
+function renderTemplates() {
+  const sel = $('tplSel'), cur = sel.value;
+  sel.innerHTML = '<option value="">— pilih template —</option>' + (lists.templates || []).map((t, i) => `<option value="${i}">${esc(t.name)}</option>`).join('');
+  if (cur && lists.templates[cur]) sel.value = cur;
+}
+$('tplSel').onchange = () => {
+  const t = lists.templates[$('tplSel').value]; if (!t) return;
+  $('template').value = t.text; draft.template = t.text; if (t.mode) draft.mode = t.mode;
+  if (t.name && !draft.name) { draft.name = t.name; $('jobName').value = t.name; }
+  saveDraft(); renderMode(); renderPreview(); renderCheck();
+};
+$('tplSave').onclick = async () => {
+  if (!draft.template.trim()) return toast('Pesan masih kosong.', true);
+  const cur = lists.templates[$('tplSel').value];
+  const name = prompt('Nama template:', cur ? cur.name : draft.name || 'Template baru'); if (!name) return;
+  const arr = [...(lists.templates || [])];
+  const i = arr.findIndex((t) => t.name === name);
+  const t = { name, text: draft.template, mode: draft.mode };
+  if (i >= 0) arr[i] = t; else arr.push(t);
+  await setDoc(R.lists, { templates: JSON.stringify(arr) }, { merge: true }).catch(onErr);
+  toast('Template disimpan 💾');
+};
+$('tplDel').onclick = async () => {
+  const i = $('tplSel').value; if (i === '') return toast('Pilih template dulu.', true);
+  if (!confirm(`Hapus template "${lists.templates[i].name}"?`)) return;
+  const arr = lists.templates.filter((_, k) => k !== +i);
+  await setDoc(R.lists, { templates: JSON.stringify(arr) }, { merge: true }).catch(onErr);
+};
+
+// ================= TAB PENGATURAN =================
+let setT;
+function saveSettings() {
+  clearTimeout(setT);
+  setT = setTimeout(() => setDoc(R.control, { settings: JSON.stringify(S) }, { merge: true }).catch(onErr), 600);
+}
+function renderSettings() {
+  $$('[data-s]').forEach((el) => {
+    if (document.activeElement === el) return;
+    const v = S[el.dataset.s];
+    if (el.type === 'checkbox') el.checked = !!v; else el.value = v ?? '';
+  });
+  const p = Object.entries(PRESETS).find(([, v]) => Object.entries(v).every(([k, x]) => Number(S[k]) === x));
+  $$('.pre').forEach((b) => b.classList.toggle('on', !!p && b.dataset.p === p[0]));
+  $('notifHPInfo').textContent = 'Notification' in window
+    ? (Notification.permission === 'granted' ? 'Diizinkan di perangkat ini (saat website panel terbuka)' : 'Belum diizinkan — tekan tombol di bawah')
+    : 'Browser ini tidak mendukung notifikasi';
+}
+$$('[data-s]').forEach((el) => el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', () => {
+  const k = el.dataset.s;
+  S[k] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? (el.value === '' ? '' : Number(el.value)) : el.value;
+  saveSettings(); renderEstimate(); renderCheck();
+  if (el.type === 'checkbox') renderSettings();
+}));
+$$('.pre').forEach((b) => (b.onclick = () => { Object.assign(S, PRESETS[b.dataset.p]); saveSettings(); renderSettings(); renderEstimate(); toast(`Preset ${b.querySelector('h3').textContent} dipakai.`); }));
+
+function renderEstimate() {
+  const n = computeTargets().items.length;
+  if (!n) { $('estimate').innerHTML = 'Isi daftar nomor untuk melihat perkiraan waktu.'; return; }
+  const k = Math.min(n, Number(S.daily) || n);
+  const avg = (Number(S.dmin) + Number(S.dmax)) / 2 + (S.typing ? 5 : 0) + 4;
+  const restEvery = (Number(S.restEveryMin) + Number(S.restEveryMax)) / 2;
+  const rests = restEvery > 0 ? Math.floor((k - 1) / restEvery) : 0;
+  let mins = (k * avg) / 60 + rests * ((Number(S.restMinMin) + Number(S.restMinMax)) / 2);
+  if (Number(S.perHour) > 0) mins = Math.max(mins, (k / Number(S.perHour)) * 60);
+  mins = Math.round(mins);
+  const end = new Date(Date.now() + mins * 60000);
+  const hhmm = (d) => String(d.getHours()).padStart(2, '0') + '.' + String(d.getMinutes()).padStart(2, '0');
+  let txt = `⏱ ${k} pesan butuh ±<b>${Math.floor(mins / 60)} jam ${mins % 60} menit</b>` + (rests ? ` (termasuk ±${rests}× istirahat)` : '') + `. Kalau mulai sekarang, selesai ±<b>${hhmm(end)}</b>.`;
+  if (S.workOn) {
+    const [eh, em] = String(S.workEnd).split(':').map(Number);
+    const we = new Date(); we.setHours(eh, em, 0, 0);
+    if (end > we && Date.now() < we) txt += ` Jam kerja habis ${S.workEnd} → sisanya lanjut otomatis besok ${S.workStart}.`;
+  }
+  if (n > k) txt += ` Sisa ${n - k} nomor dilanjut besok (batas harian).`;
+  $('estimate').innerHTML = txt;
+}
+
+// ================= PERINTAH KE LAPTOP =================
+async function sendCmd(type, extra = {}) {
+  await setDoc(R.control, { cmd: JSON.stringify({ id: uid(), type, at: Date.now(), ...extra }), panelAt: Date.now() }, { merge: true });
+}
+const laptopOnline = () => Date.now() - (status.laptopAt || 0) < 90000;
+
+async function archiveCurrent() {
+  if (!job || !run || run.jobId !== job.id || !(run.log || []).length) return;
+  const ok = run.log.filter((l) => l.s === 'ok').length;
+  const sum = {
+    id: job.id, name: job.name, createdAt: job.createdAt, total: job.items.length, done: run.index, ok,
+    fail: run.log.length - ok, replied: (run.replied || []).length, status: run.stopReason || (run.running ? 'berjalan' : 'berhenti'), log: run.log,
+  };
+  await setDoc(doc(db, 'bjhist', job.id), { data: JSON.stringify(sum), createdAt: job.createdAt || Date.now() });
+}
+
+async function startJob(items, name, opts = {}) {
+  if (run && run.running) return toast('Blast masih berjalan. Tekan Stop dulu.', true);
+  if (!items.length) return toast('Tidak ada nomor yang akan dikirim.', true);
+  const imgs = draft.images || [];
+  const mode = opts.mode || draft.mode;
+  if ((mode === 'image' || mode === 'both') && !imgs.length && !opts.keepItems) return toast('Mode foto dipilih tapi belum ada foto.', true);
+  if (mode !== 'image' && !draft.template.trim() && !opts.keepItems) return toast('Pesan masih kosong.', true);
+  let msg = `Kirim ke ${items.length} nomor?\nNama blast: ${name || '(tanpa nama)'}`;
+  if (!laptopOnline()) msg += '\n\n⚠️ Laptop kerja sedang OFFLINE. Blast akan mulai begitu laptop online.';
+  if (!confirm(msg)) return;
+  try {
+    await archiveCurrent();
+    const id = uid();
+    const finalItems = opts.keepItems ? items : items.map((c) => ({
+      p: c.p, n: c.n,
+      t: mode === 'image' ? '' : render(draft.template, c),
+      img: mode === 'text' ? '' : imgs[Math.floor(Math.random() * imgs.length)].id,
+    }));
+    const newJob = { id, name: name || 'Blast ' + today(), mode, createdAt: Date.now(), images: [...new Set(finalItems.map((x) => x.img).filter(Boolean))], items: finalItems };
+    await setDoc(R.job, { data: JSON.stringify(newJob), updatedAt: Date.now() });
+    await sendCmd('start', { jobId: id });
+    toast('Blast dikirim ke laptop 🚀');
+    go('laporan');
+  } catch (e) { onErr(e); toast('Gagal memulai: ' + e.message, true); }
+}
+
+$('btnStart').onclick = () => {
+  const t = computeTargets();
+  if (!draft.name.trim()) { go('pesan'); $('jobName').focus(); return toast('Isi "Nama blast" dulu (misal: Event Natal 2026).', true); }
+  startJob(t.items, draft.name.trim());
+};
+$('btnStop').onclick = async () => { await sendCmd('stop').catch(onErr); toast('Perintah Stop dikirim.'); };
+$('btnResume').onclick = async () => {
+  if (run && run.stopReason === 'daily' && run.daily && run.daily.date === today() && run.daily.count >= S.daily)
+    if (!confirm('Batas harian hari ini sudah tercapai. Tetap lanjutkan? (naikkan dulu batas per hari di Pengaturan)')) return;
+  await sendCmd('resume').catch(onErr); toast('Perintah Lanjutkan dikirim.');
+};
+
+// ================= HEADER, BANNER =================
+function renderPills() {
+  const lo = laptopOnline();
+  const p = $('pLaptop'); p.className = 'pill ' + (lo ? 'on' : 'off');
+  p.querySelector('span').textContent = lo ? 'Laptop kerja online' : status.laptopAt ? 'Laptop offline' : 'Laptop belum terhubung';
+  const w = $('pWA'), wa = status.wa || {};
+  const waOk = lo && wa.auth;
+  w.className = 'pill ' + (waOk ? 'on' : 'off');
+  w.querySelector('span').textContent = waOk ? 'WhatsApp Web terhubung' : lo ? (wa.ready ? 'WhatsApp logout' : 'WhatsApp memuat...') : 'WhatsApp tidak diketahui';
+}
+
+function renderBanner() {
+  const t = $('bTitle');
+  const lo = laptopOnline();
+  const total = job && run && run.jobId === job.id ? job.items.length : 0;
+  const idx = total ? run.index : 0;
+  const running = !!(run && run.running && total);
+  let icon = '⏸️', title = 'SIAP', cls = '', sub = '';
+
+  if (!total) {
+    const n = computeTargets().items.length;
+    title = n ? `SIAP KIRIM · ${n} nomor` : 'SIAP';
+    sub = n ? `Mode: ${({ text: 'Teks saja', image: 'Foto saja', both: 'Foto + Caption' })[draft.mode]} · klik Mulai Blast` : 'Isi daftar nomor & pesan, lalu klik Mulai Blast.';
+  } else if (running) {
+    const left = (run.nextAt || 0) - Date.now();
+    if (!lo) { icon = '⚠️'; title = 'LAPTOP OFFLINE'; cls = 'bad'; sub = 'Blast tertahan. Cek laptop: sleep? Chrome tertutup? internet putus?'; }
+    else if (run.phase === 'sending') { icon = '📤'; title = `MENGIRIM · ${idx + 1}/${total}`; cls = 'run'; }
+    else if (run.wait === 'panel' || run.wait === 'hours' || run.wait === 'hour') { icon = '⏳'; title = run.wait === 'hours' ? 'DI LUAR JAM KERJA' : run.wait === 'hour' ? `BATAS PER JAM · lanjut ${mmss(left)}` : 'MENUNGGU PANEL'; cls = 'wait'; }
+    else if (left > 0) { icon = '⏳'; title = `BERJALAN · berikutnya ${mmss(left)}`; cls = 'run'; }
+    else { icon = '📤'; title = 'BERJALAN'; cls = 'run'; }
+    if (!sub) sub = `${job.name} · ${run.note || ''}`;
+  } else {
+    sub = `${job.name} · ${run.note || ''}`;
+    if (run.stopReason === 'done' || idx >= total) { icon = '✅'; title = 'SELESAI'; cls = 'done'; }
+    else if (run.stopReason === 'logout') { icon = '⚠️'; title = 'WHATSAPP LOGOUT'; cls = 'bad'; }
+    else if (run.stopReason === 'daily') { icon = '🛑'; title = 'BATAS HARIAN TERCAPAI'; cls = 'wait'; }
+    else { icon = '⏸️'; title = `BERHENTI · ${idx}/${total}`; }
+  }
+  $('bIcon').textContent = icon; t.textContent = title; t.className = 'b-title ' + cls; $('bSub').textContent = sub;
+  $('bBar').style.width = (total ? (idx / total) * 100 : 0) + '%';
+  $('btnStart').disabled = running;
+  $('btnStop').disabled = !running;
+  $('btnResume').disabled = running || !total || idx >= total;
+
+  const w = $('warn'); let warn = '';
+  if (run && run.stopReason === 'logout' && !running) warn = `⚠️ <b>WhatsApp Web logout terdeteksi</b> — blast dihentikan otomatis di ${idx}/${total}. Login ulang WA di laptop, lalu klik ↻ Lanjutkan.`;
+  else if (!status.laptopAt) warn = '⚠️ Ekstensi di laptop belum pernah terhubung. Pasang ekstensi BlastWA_Jord, login di ikon ekstensi, lalu buka WhatsApp Web.';
+  else if (running && !lo) warn = '⚠️ Laptop kerja offline. Blast otomatis lanjut begitu laptop online lagi.';
+  w.innerHTML = warn; w.classList.toggle('hide', !warn);
+}
+
+// ================= LAPORAN =================
+const LABEL = { ok: 'Terkirim', invalid: 'Tidak terdaftar WA', timeout: 'Timeout', gagal: 'Gagal kirim', logout: 'WA logout' };
+const CLS = { ok: 'st-ok', invalid: 'st-bad', timeout: 'st-warn', gagal: 'st-warn', logout: 'st-bad' };
+
+function curLog() {
+  if (viewingHist) return { name: viewingHist.name, log: viewingHist.log || [], queue: [], total: viewingHist.total };
+  if (job && run && run.jobId === job.id) return { name: job.name, log: run.log || [], queue: job.items.slice(run.index), total: job.items.length, items: job.items };
+  return { name: '', log: [], queue: [], total: 0 };
+}
+const imgName = (id) => { if (!id) return '—'; const i = (job && job.images ? job.images.indexOf(id) : -1); return i >= 0 ? 'foto-' + (i + 1) : 'foto'; };
+
+function renderReport() {
+  const c = curLog();
+  const ok = c.log.filter((l) => l.s === 'ok').length;
+  $('sDone').textContent = `${viewingHist ? viewingHist.done ?? c.log.length : (run && job && run.jobId === job.id ? run.index : 0)}/${c.total}`;
+  $('sOk').textContent = ok; $('sFail').textContent = c.log.length - ok;
+  const hr = run && run.hour && run.hour.key === hourKey() ? run.hour.count : 0;
+  const dy = run && run.daily && run.daily.date === today() ? run.daily.count : 0;
+  $('sDay').textContent = `${hr} · ${dy}`;
+  $('histBanner').classList.toggle('hide', !viewingHist);
+  if (viewingHist) $('histBanner').innerHTML = `<span>📂 Melihat riwayat: <b>${esc(viewingHist.name)}</b></span><button id="btnBackCur">← Kembali ke blast terbaru</button>`;
+  const back = $('btnBackCur'); if (back) back.onclick = () => { viewingHist = null; renderReport(); };
+
+  const match = (x) => !q || x.p.includes(q) || String(x.n || '').toLowerCase().includes(q.toLowerCase());
+  if (filter === 'queue') {
+    $('thead').innerHTML = '<tr><th>#</th><th>Nomor</th><th>Nama</th><th>Pesan</th></tr>';
+    const start = c.total - c.queue.length;
+    const rows = c.queue.map((x, k) => ({ ...x, i: start + k })).filter(match);
+    $('tbody').innerHTML = rows.length ? rows.slice(0, 500).map((x) => `<tr><td>${x.i + 1}</td><td>${esc(x.p)}</td><td>${esc(x.n)}</td><td class="msg" title="${esc(x.t)}">${x.img ? '🖼️ ' : ''}${esc(x.t)}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="empty">Antrean kosong.</td></tr>';
+    return;
+  }
+  $('thead').innerHTML = '<tr><th>#</th><th>Nomor</th><th>Nama</th><th>Foto</th><th>Status</th><th>Waktu</th></tr>';
+  const rows = c.log.map((l, i) => ({ ...l, i })).filter((l) => (filter === 'all' || (filter === 'ok' ? l.s === 'ok' : l.s !== 'ok')) && match(l)).reverse();
+  $('tbody').innerHTML = rows.length ? rows.slice(0, 1000).map((l) => `<tr><td>${l.i + 1}</td><td>${esc(l.p)}</td><td>${esc(l.n)}</td><td>${l.img ? imgName(l.img) : '—'}</td><td class="${CLS[l.s] || ''}" title="${esc(l.m || '')}">${esc(LABEL[l.s] || l.s)}</td><td>${esc((l.t || '').slice(11, 19))}</td></tr>`).join('')
+    : '<tr><td colspan="6" class="empty">Belum ada laporan.</td></tr>';
+}
+$('search').addEventListener('input', (e) => { q = e.target.value.trim(); renderReport(); });
+$$('.chip[data-f]').forEach((b) => (b.onclick = () => { $$('.chip[data-f]').forEach((x) => x.classList.toggle('active', x === b)); filter = b.dataset.f; renderReport(); }));
+
+$('btnRetry').onclick = () => {
+  if (viewingHist) return toast('Kembali ke blast terbaru dulu.', true);
+  if (!job || !run || run.jobId !== job.id) return toast('Belum ada blast.', true);
+  const failed = new Set(run.log.filter((l) => l.s === 'gagal' || l.s === 'timeout' || l.s === 'logout').map((l) => l.p));
+  const items = job.items.filter((x) => failed.has(x.p));
+  if (!items.length) return toast('Tidak ada yang gagal untuk dikirim ulang (nomor "tidak terdaftar WA" tidak diulang).', true);
+  startJob(items, job.name + ' (ulang)', { keepItems: true, mode: job.mode });
+};
+$('btnCopyFail').onclick = async () => {
+  const nums = curLog().log.filter((l) => l.s !== 'ok').map((l) => (l.n ? `${l.p},${l.n}` : l.p));
+  if (!nums.length) return toast('Tidak ada nomor gagal.', true);
+  try { await navigator.clipboard.writeText(nums.join('\n')); toast(`${nums.length} nomor disalin.`); } catch { toast('Gagal menyalin.', true); }
+};
+$('btnExport').onclick = () => {
+  const c = curLog(); if (!c.log.length) return toast('Belum ada laporan.', true);
+  const qq = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = [['nomor', 'nama', 'status', 'waktu', 'keterangan'], ...c.log.map((l) => [l.p, l.n, LABEL[l.s] || l.s, l.t, l.m || ''])];
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map((r) => r.map(qq).join(',')).join('\n')], { type: 'text/csv' }));
+  a.download = `laporan-${(c.name || 'blast').replace(/[^\w-]+/g, '_')}-${today()}.csv`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+
+function renderHist() {
+  const items = [];
+  if (job && run && run.jobId === job.id) {
+    const ok = (run.log || []).filter((l) => l.s === 'ok').length;
+    items.push({ cur: true, name: job.name, createdAt: job.createdAt, txt: `${run.index}/${job.items.length} · ${ok} terkirim · ${run.running ? 'berjalan' : run.stopReason === 'done' ? 'selesai' : 'berhenti'}` });
+  }
+  for (const h of hist) if (!job || h.id !== job.id) items.push({ h, name: h.name, createdAt: h.createdAt, txt: `${h.done ?? h.log.length}/${h.total} · ${h.ok} terkirim · ${h.replied || 0} membalas · ${h.status === 'done' ? 'selesai' : h.status}` });
+  const fmt = (t) => new Date(t).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
+  $('histList').innerHTML = items.length ? items.map((x, i) => `<div class="hist ${x.cur ? 'cur' : ''}"><div><b>${x.cur ? '▶ ' : ''}${esc(x.name)}</b><small>${fmt(x.createdAt)} · ${esc(x.txt)}</small></div><button data-h="${i}">${x.cur ? 'Lihat' : 'Buka'}</button></div>`).join('')
+    : '<p class="mute">Belum ada riwayat.</p>';
+  $$('[data-h]').forEach((b) => (b.onclick = () => { const x = items[+b.dataset.h]; viewingHist = x.cur ? null : x.h; filter = 'all'; $$('.chip[data-f]').forEach((c) => c.classList.toggle('active', c.dataset.f === 'all')); renderReport(); if (isMobile()) window.scrollTo({ top: 0, behavior: 'smooth' }); }));
+}
+
+// ================= BALASAN MASUK =================
+const COLORS = [['#14532d', '#4ade80'], ['#1e3a8a', '#93c5fd'], ['#4a2e12', '#fbbf24'], ['#4c1d95', '#c4b5fd'], ['#7f1d1d', '#fca5a5']];
+function renderChats() {
+  const list = (status.unread || []).slice().sort((a, b) => a.t - b.t);
+  const n = list.length;
+  $('tbBalasan').textContent = n || ''; $('bnBadge').textContent = n || '';
+  document.title = (n ? `(${n}) ` : '') + '#BlastWA_Jord';
+  const sentSet = new Set(run && run.log ? run.log.filter((l) => l.s === 'ok').map((l) => l.p) : []);
+  const remind = Number(S.remindMin) || 10;
+  $('chatList').innerHTML = n ? list.map((c, i) => {
+    const mins = Math.max(0, Math.round((Date.now() / 1000 - c.t) / 60));
+    const who = c.name || (c.phone ? '+' + c.phone : 'Tanpa nama');
+    const col = COLORS[(c.phone || c.id).length % COLORS.length];
+    const fromBlast = c.blast || (c.phone && sentSet.has(c.phone));
+    const hot = mins >= remind;
+    const waLink = c.phone ? `<a href="https://wa.me/${c.phone}" target="_blank" rel="noopener">📱 Balas di HP</a>` : '';
+    return `<div class="it ${hot ? 'hot' : ''}"><div class="av2" style="background:${col[0]};color:${col[1]}">${esc(who.replace(/^\+/, '').charAt(0).toUpperCase())}</div>
+      <div class="mid"><b>${esc(who)}</b>${fromBlast ? `<span class="tagb">dari blast ${esc(job ? job.name : '')}</span>` : ''}<div>${esc(c.body)}</div></div>
+      <div class="rt"><span class="wait ${hot ? 'hot' : ''}">${hot ? '⏰ ' : ''}${mins < 1 ? 'baru' : mins + ' menit'}</span><span class="cnt">${c.count}</span>
+      ${isMobile() ? waLink : `<button data-open="${i}">💬 Buka di laptop</button>`}</div></div>`;
+  }).join('') : '<div class="emptybox">🎉 Semua chat sudah dibalas.</div>';
+  $$('[data-open]').forEach((b) => (b.onclick = async () => {
+    const c = list[+b.dataset.open];
+    await sendCmd('openChat', { chatId: c.id, phone: c.phone }).catch(onErr);
+    toast('Chat dibuka di WhatsApp Web laptop.');
+  }));
+  $('unreadAt').textContent = status.unreadAt ? `Terakhir dicek ${new Date(status.unreadAt).toLocaleTimeString('id-ID')}.` : '';
+
+  const sent = run && run.log ? run.log.filter((l) => l.s === 'ok').length : 0;
+  const rep = run && run.replied ? run.replied.length : 0;
+  $('rReplied').textContent = rep; $('rSent').textContent = sent;
+  $('rInfo').textContent = sent ? `${Math.round((rep / sent) * 100)}% penerima ${job ? job.name : 'blast'} membalas.` : 'Belum ada pesan blast terkirim.';
+}
+
+// notifikasi di perangkat ini (HP / laptop lain) saat website terbuka
+const seenChat = new Map();
+let firstLoad = true;
+function notifyHP() {
+  const list = status.unread || [];
+  if (!firstLoad && S.notifHP && 'Notification' in window && Notification.permission === 'granted') {
+    for (const c of list) {
+      if (seenChat.get(c.id) === c.t) continue;
+      try { new Notification(`💬 ${c.name || '+' + c.phone}`, { body: c.body, tag: c.id, icon: 'icon.png' }); } catch {}
+    }
+  }
+  seenChat.clear(); for (const c of list) seenChat.set(c.id, c.t);
+  firstLoad = false;
+}
+$('btnNotifPerm').onclick = async () => {
+  if (!('Notification' in window)) return toast('Browser ini tidak mendukung notifikasi.', true);
+  const p = await Notification.requestPermission();
+  renderSettings();
+  toast(p === 'granted' ? 'Notifikasi diizinkan ✅' : 'Notifikasi ditolak. Ubah di pengaturan browser.', p !== 'granted');
+};
+
+// ================= RENDER SEMUA + JAM =================
+function renderAll() { renderBanner(); renderReport(); renderHist(); renderChats(); renderCheck(); }
+setInterval(() => {
+  const n = new Date(), p = (x) => String(x).padStart(2, '0');
+  $('clock').textContent = `${p(n.getHours())}.${p(n.getMinutes())}.${p(n.getSeconds())}`;
+  if (auth.currentUser) { renderBanner(); renderPills(); }
+}, 1000);
+setInterval(() => { if (auth.currentUser) renderChats(); }, 30000);
+window.addEventListener('resize', () => renderChats());

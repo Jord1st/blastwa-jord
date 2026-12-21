@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0e15">
+<meta name="robots" content="noindex, nofollow">
+<title>#BlastWA_Jord</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ================= LOGIN ================= -->
+<div id="vLogin" class="login hide">
+  <form class="lbox" id="loginForm" autocomplete="on">
+    <h1>#BlastWA<span>_Jord</span></h1>
+    <div class="sub">Masuk untuk membuka panel blast</div>
+    <label>Email</label>
+    <input id="lEmail" type="email" autocomplete="username" required>
+    <label>Password</label>
+    <input id="lPass" type="password" autocomplete="current-password" required>
+    <label class="chk"><input type="checkbox" id="lKeep" checked> Tetap masuk di perangkat ini</label>
+    <button class="primary" type="submit" id="lBtn">Masuk</button>
+    <div class="err" id="lErr"></div>
+    <div class="lock">🔒 Hanya akun terdaftar yang bisa masuk</div>
+  </form>
+</div>
+
+<!-- ================= APP ================= -->
+<div id="vApp" class="hide">
+<div class="wrap">
+  <header>
+    <h1>#BlastWA<span>_Jord</span></h1>
+    <div class="pills">
+      <div class="pill" id="clock">--.--.--</div>
+      <div class="pill" id="pLaptop"><i></i><span>Laptop kerja</span></div>
+      <div class="pill" id="pWA"><i></i><span>WhatsApp Web</span></div>
+      <button class="pill user" id="btnLogout" title="Keluar">👤 <span id="who"></span> · Keluar</button>
+    </div>
+  </header>
+
+  <section class="card banner">
+    <div class="b-icon" id="bIcon">⏸️</div>
+    <div class="b-text">
+      <div class="b-title" id="bTitle">SIAP</div>
+      <div class="b-sub" id="bSub">Memuat...</div>
+      <div class="bar slim"><i id="bBar"></i></div>
+    </div>
+    <div class="b-btns">
+      <button class="primary" id="btnStart">▶ Mulai Blast</button>
+      <button id="btnStop">⏸ Stop</button>
+      <button class="amber" id="btnResume">↻ Lanjutkan</button>
+    </div>
+  </section>
+
+  <div id="warn" class="warn hide"></div>
+
+  <nav class="tabs" id="tabs">
+    <button class="t" data-v="kontak">👥 Kontak <b id="tbKontak">0</b></button>
+    <button class="t" data-v="pesan">🖼️ Pesan &amp; Foto</button>
+    <button class="t" data-v="atur">⚙️ Pengaturan</button>
+    <button class="t" data-v="laporan">📊 Laporan</button>
+    <button class="t" data-v="balasan">📥 Balasan Masuk <b class="red" id="tbBalasan">0</b></button>
+  </nav>
+
+  <!-- ===== KONTAK ===== -->
+  <section class="view" data-view="kontak">
+    <div class="grid g2">
+      <div class="card">
+        <h2>👥 Daftar Nomor</h2>
+        <textarea id="list" rows="12" class="mono" placeholder="Tempel nomor, satu per baris (boleh ratusan)&#10;081234567890,Budi&#10;6285711112222,Sari&#10;08999888777"></textarea>
+        <div class="row-between">
+          <span class="mute" id="count">0 nomor</span>
+          <div class="btns-inline">
+            <label class="btn">📄 Upload CSV<input type="file" id="fileCsv" accept=".csv,.txt" hidden></label>
+            <button id="btnClear">Kosongkan</button>
+          </div>
+        </div>
+        <p class="hint">Format <code>nomor,nama</code> (nama boleh kosong). 08xx otomatis jadi 628xx. Duplikat &amp; nomor salah dibuang. 1 nomor = 1 pesan.</p>
+      </div>
+      <div class="col">
+        <div class="card">
+          <h2>🔎 Cek Sebelum Kirim</h2>
+          <div class="kv"><span>Nomor valid</span><b id="ckValid">0</b></div>
+          <div class="kv"><span>Nomor salah (dibuang)</span><b class="red" id="ckBad">0</b></div>
+          <div class="kv"><span>Ada di blacklist (dilewati)</span><b class="amber" id="ckBl">0</b></div>
+          <div class="kv"><span>Sudah pernah dapat blast ini (dilewati)</span><b class="amber" id="ckDup">0</b></div>
+          <div class="kv big"><span>Akan dikirim</span><b class="green" id="ckSend">0</b></div>
+          <p class="hint" id="ckNote"></p>
+        </div>
+        <div class="card">
+          <h2>🚫 Blacklist</h2>
+          <p class="mute" id="blInfo">0 nomor tidak akan pernah dikirimi.</p>
+          <textarea id="blList" rows="5" class="mono" placeholder="Satu nomor per baris"></textarea>
+          <button class="wide" id="btnBlSave">💾 Simpan Blacklist</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== PESAN & FOTO ===== -->
+  <section class="view" data-view="pesan">
+    <div class="grid g-msg">
+      <div class="card">
+        <label class="first">Nama blast <span class="i" title="Dipakai untuk riwayat & mencegah kirim dobel ke orang yang sama untuk blast yang sama.">i</span></label>
+        <input id="jobName" placeholder="contoh: Event Natal 2026">
+
+        <h2 class="mt">🖼️ Foto / Banner</h2>
+        <div class="upload" id="drop">
+          <div class="thumbs" id="thumbs"></div>
+          <label class="add" id="addImg"><b>＋</b>Tambah foto<br><small>atau seret ke sini</small><input type="file" id="fileImg" accept="image/*" multiple hidden></label>
+        </div>
+        <div class="mute" id="imgInfo">Belum ada foto. Maks 3 foto, tiap kontak dapat 1 foto acak. Foto otomatis dikecilkan.</div>
+
+        <label>Mode kirim</label>
+        <div class="seg" id="mode">
+          <button data-m="text">✉️ Teks saja</button>
+          <button data-m="image">🖼️ Foto saja</button>
+          <button data-m="both">🖼️+✉️ Foto + Caption</button>
+        </div>
+
+        <label>Template tersimpan</label>
+        <div class="tplrow">
+          <select id="tplSel"><option value="">— pilih template —</option></select>
+          <button id="tplSave" title="Simpan template">💾 Simpan</button>
+          <button id="tplDel" title="Hapus template">🗑</button>
+        </div>
+
+        <label>Pesan / caption</label>
+        <textarea id="template" rows="6" placeholder="{Halo|Hai|Hallo} {nama} 🎄&#10;{Ada|Lagi ada} event spesial {malam ini|hari ini}!&#10;Balas YA untuk info lengkapnya ya bosku 🙏"></textarea>
+        <div class="row-between">
+          <span class="mute" id="tplLen">0 karakter</span>
+          <span class="mute">Sisipkan: <button class="chip mini" data-ins="{nama}">{nama}</button> <button class="chip mini" data-ins="{nomor}">{nomor}</button> <button class="chip mini" data-ins="{Halo|Hai|Hallo}">{A|B}</button></span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>👁 Preview di WhatsApp</h2>
+        <div class="phone">
+          <div class="ph-top"><div class="av" id="pvAv">B</div><div><b id="pvName">Budi</b><div class="pv-num" id="pvNum">6281234567890</div></div></div>
+          <div class="ph-body"><div class="bub" id="pvBub"></div></div>
+        </div>
+        <div class="row-between"><span class="mute" id="pvInfo">Contoh kontak 1</span><button id="btnShuffle">🔀 Acak lagi</button></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== PENGATURAN ===== -->
+  <section class="view" data-view="atur">
+    <div class="grid g-set">
+      <div class="card">
+        <h2>⚡ Preset Cepat</h2>
+        <div class="presets" id="presets">
+          <button class="pre" data-p="aman"><h3>🐢 Aman</h3><p>Nomor baru · jeda 60–120 dtk · maks 50/hari</p></button>
+          <button class="pre" data-p="normal"><h3>⚖️ Normal</h3><p>Jeda 30–70 dtk · maks 200/hari</p></button>
+          <button class="pre" data-p="cepat"><h3>🚀 Cepat</h3><p>Nomor lama · jeda 20–40 dtk · lebih berisiko</p></button>
+        </div>
+        <h2 class="mt">🕒 Jeda &amp; Batas</h2>
+        <div class="fields">
+          <div><label>Jeda antar kontak (detik)<span class="i" title="Waktu tunggu acak antara satu kontak dan kontak berikutnya.">i</span></label><div class="rng"><input type="number" min="5" data-s="dmin">–<input type="number" min="5" data-s="dmax"></div></div>
+          <div><label>Istirahat setiap (pesan)<span class="i" title="Setelah sekian pesan terkirim (acak di rentang ini), blast istirahat. Isi 0 untuk tanpa istirahat.">i</span></label><div class="rng"><input type="number" min="0" data-s="restEveryMin">–<input type="number" min="0" data-s="restEveryMax"></div></div>
+          <div><label>Lama istirahat (menit)<span class="i" title="Lama istirahat, acak di rentang ini.">i</span></label><div class="rng"><input type="number" min="0" data-s="restMinMin">–<input type="number" min="0" data-s="restMinMax"></div></div>
+          <div><label>Batas per jam<span class="i" title="Maksimal pesan terkirim dalam 1 jam. Isi 0 untuk tanpa batas.">i</span></label><input type="number" min="0" data-s="perHour"></div>
+          <div><label>Batas per hari<span class="i" title="Maksimal pesan terkirim per hari. Kalau tercapai, blast berhenti dan bisa dilanjutkan besok.">i</span></label><input type="number" min="1" data-s="daily"></div>
+          <div><label><input type="checkbox" data-s="workOn"> Jam kerja<span class="i" title="Blast hanya jalan di jam ini, di luar itu otomatis pause.">i</span></label><div class="rng"><input type="time" data-s="workStart">–<input type="time" data-s="workEnd"></div></div>
+        </div>
+        <div class="est" id="estimate">Isi daftar nomor untuk melihat perkiraan waktu.</div>
+      </div>
+      <div class="card">
+        <h2>🛡️ Keamanan Akun</h2>
+        <div class="tog"><div><b>Tanpa reload halaman WA</b><small>Pesan dikirim langsung dari dalam WA, sesi tetap stabil</small></div><span class="always">Selalu aktif</span></div>
+        <div class="tog"><div><b>Pakai tab WA yang sudah ada</b><small>Tidak pernah membuka window WA baru</small></div><span class="always">Selalu aktif</span></div>
+        <div class="tog"><div><b>Stop otomatis kalau WA logout</b><small>Blast berhenti + notifikasi</small></div><span class="always">Selalu aktif</span></div>
+        <label class="tog"><div><b>Simulasi mengetik</b><small>Muncul "sedang mengetik..." sebelum pesan terkirim</small></div><input type="checkbox" class="sw" data-s="typing"></label>
+        <label class="tog"><div><b>Cegah kirim dobel</b><small>Nomor yang sudah dapat blast dengan nama yang sama dilewati</small></div><input type="checkbox" class="sw" data-s="dedupe"></label>
+        <label class="tog"><div><b>Wajib website panel terbuka</b><small>Kalau panel ditutup di semua perangkat &gt; 2 menit, blast pause</small></div><input type="checkbox" class="sw" data-s="requirePanel"></label>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== LAPORAN ===== -->
+  <section class="view" data-view="laporan">
+    <div class="grid g-rep">
+      <div class="card">
+        <div id="histBanner" class="histbanner hide"></div>
+        <div class="stats">
+          <div class="stat"><span>Diproses</span><b id="sDone">0/0</b></div>
+          <div class="stat"><span>Terkirim</span><b class="green" id="sOk">0</b></div>
+          <div class="stat"><span>Gagal</span><b class="red" id="sFail">0</b></div>
+          <div class="stat"><span>Jam ini · Hari ini</span><b class="amber" id="sDay">0 · 0</b></div>
+        </div>
+        <div class="toolbar">
+          <input id="search" placeholder="🔍 Cari nomor / nama...">
+          <button class="chip active" data-f="all">Semua</button>
+          <button class="chip" data-f="ok">🟢 Terkirim</button>
+          <button class="chip" data-f="fail">🔴 Gagal</button>
+          <button class="chip" data-f="queue">⏳ Antrean</button>
+        </div>
+        <div class="toolbar">
+          <button class="chip amber" id="btnRetry">↻ Kirim Ulang yang Gagal</button>
+          <button class="chip" id="btnCopyFail">Salin Nomor Gagal</button>
+          <button class="chip blue" id="btnExport">⬇ Export CSV</button>
+        </div>
+        <div class="tablewrap"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div>
+      </div>
+      <div class="card">
+        <h2>🗂 Riwayat Blast</h2>
+        <div id="histList"><p class="mute">Belum ada riwayat.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== BALASAN MASUK ===== -->
+  <section class="view" data-view="balasan">
+    <div class="grid g-rep">
+      <div class="card">
+        <h2>📥 Belum Dibalas <span class="mute small">· urut dari yang paling lama menunggu</span></h2>
+        <div id="chatList" class="chatlist"></div>
+        <p class="hint">Ekstensi hanya membaca tanda "belum dibaca" di WhatsApp Web (tidak membuka chat, tidak memberi centang biru). Chat yang sudah kamu buka/balas otomatis hilang dari daftar. <span id="unreadAt"></span></p>
+      </div>
+      <div class="col">
+        <div class="card">
+          <h2>🔔 Notifikasi</h2>
+          <label class="tog"><div><b>Notifikasi Chrome di laptop</b><small>Muncul di pojok layar laptop kerja</small></div><input type="checkbox" class="sw" data-s="notifChrome"></label>
+          <label class="tog"><div><b>Notifikasi di perangkat ini</b><small id="notifHPInfo">Saat website panel terbuka</small></div><input type="checkbox" class="sw" data-s="notifHP"></label>
+          <label class="tog"><div><b>Suara</b><small>Bunyi di laptop saat chat baru masuk</small></div><input type="checkbox" class="sw" data-s="sound"></label>
+          <div class="tog"><div><b>Ingatkan ulang setelah</b><small>Kalau belum dibalas (menit, 0 = mati)</small></div><input type="number" min="0" class="small-inp" data-s="remindMin"></div>
+          <button class="wide" id="btnNotifPerm">🔔 Izinkan notifikasi di perangkat ini</button>
+        </div>
+        <div class="card">
+          <h2>📈 Respons Blast</h2>
+          <div class="stats s2"><div class="stat"><span>Membalas</span><b class="green" id="rReplied">0</b></div><div class="stat"><span>dari terkirim</span><b id="rSent">0</b></div></div>
+          <p class="mute" id="rInfo"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- bottom nav HP -->
+<nav class="bnav" id="bnav">
+  <button data-v="kontak"><b>👥</b>Kontak</button>
+  <button data-v="pesan"><b>🖼️</b>Pesan</button>
+  <button data-v="atur"><b>⚙️</b>Atur</button>
+  <button data-v="laporan"><b>📊</b>Laporan</button>
+  <button data-v="balasan"><b>📥</b>Balasan<i id="bnBadge"></i></button>
+</nav>
+</div>
+
+<div id="toast"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
