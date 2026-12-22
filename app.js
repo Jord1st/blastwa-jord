@@ -134,7 +134,6 @@ function go(v) {
   if (v === 'pesan') renderPreview();
 }
 $$('[data-v]').forEach((b) => (b.onclick = () => go(b.dataset.v)));
-go((() => { try { return localStorage.getItem('bj_view') || 'kontak'; } catch { return 'kontak'; } })());
 
 // ================= UTIL KONTAK & PESAN =================
 function normPhone(raw) {
@@ -652,3 +651,6 @@ setInterval(() => {
 }, 1000);
 setInterval(() => { if (auth.currentUser) renderChats(); }, 30000);
 window.addEventListener('resize', () => renderChats());
+
+// buka tab terakhir yang dipakai (dipanggil paling akhir supaya semua fungsi sudah siap)
+go((() => { try { return localStorage.getItem('bj_view') || 'kontak'; } catch { return 'kontak'; } })());
