@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0a0e15">
 <meta name="robots" content="noindex, nofollow">
-<title>#BlastWA_Jord</title>
+<title>#BlastWA_Jord v5</title>
 <link rel="icon" href="icon.png">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -31,12 +31,20 @@
 <div id="vApp" class="hide">
 <div class="wrap">
   <header>
-    <h1>#BlastWA<span>_Jord</span></h1>
+    <h1>#BlastWA<span>_Jord</span> <small class="ver">v5</small></h1>
     <div class="pills">
       <div class="pill" id="clock">--.--.--</div>
+      <select id="wsSel" class="pill wsel" title="Pilih workspace"></select>
+      <div class="pill" id="wsMode"><span>👁</span></div>
       <div class="pill" id="pLaptop"><i></i><span>Laptop kerja</span></div>
       <div class="pill" id="pWA"><i></i><span>WhatsApp Web</span></div>
-      <button class="pill user" id="btnLogout" title="Keluar">👤 <span id="who"></span> · Keluar</button>
+      <div class="accwrap">
+        <button class="pill user" id="btnAccount"><span id="whoRole"></span> · <span id="who"></span> ▾</button>
+        <div class="menu hide" id="accMenu">
+          <div class="mi" id="miPass">🔑 Ganti Password</div>
+          <div class="mi" id="miLogout">🚪 Keluar</div>
+        </div>
+      </div>
     </div>
   </header>
 
@@ -57,12 +65,37 @@
   <div id="warn" class="warn hide"></div>
 
   <nav class="tabs" id="tabs">
+    <button class="t master-only" data-v="dashboard">🏠 Dashboard</button>
     <button class="t" data-v="kontak">👥 Kontak <b id="tbKontak">0</b></button>
     <button class="t" data-v="pesan">🖼️ Pesan &amp; Foto</button>
     <button class="t" data-v="atur">⚙️ Pengaturan</button>
     <button class="t" data-v="laporan">📊 Laporan</button>
     <button class="t" data-v="balasan">📥 Balasan Masuk <b class="red" id="tbBalasan">0</b></button>
+    <button class="t master-only" data-v="kelola">👑 Kelola Akun</button>
   </nav>
+
+  <div class="blocked-note card">🔒 Workspace ini <b>Privat</b>. Sebagai master kamu hanya bisa melihat status &amp; jumlahnya di <b>Dashboard</b>, isi kontak/pesan/laporan/balasan tidak ditampilkan.</div>
+
+  <!-- ===== DASHBOARD (master) ===== -->
+  <section class="view" data-view="dashboard">
+    <div class="dash" id="dashGrid"></div>
+    <p class="hint">Dashboard hanya untuk 👑 Master. Workspace 🔒 Privat hanya menampilkan status &amp; jumlah.</p>
+  </section>
+
+  <!-- ===== KELOLA AKUN (master) ===== -->
+  <section class="view" data-view="kelola">
+    <div class="grid g2">
+      <div class="card">
+        <div class="row-between nomt"><h2 class="nom">🗂 Workspace</h2><button class="primary mini" id="btnNewWs">＋ Workspace baru</button></div>
+        <div id="wsBox" class="col"></div>
+      </div>
+      <div class="card">
+        <div class="row-between nomt"><h2 class="nom">👥 Semua ID</h2><button class="primary mini" id="btnNewUser">＋ Buat ID baru</button></div>
+        <div class="tablewrap"><table><thead><tr><th>Email</th><th>Peran</th><th>Workspace</th><th>Status</th><th></th></tr></thead><tbody id="userBody"></tbody></table></div>
+        <p class="hint">Peran: 👑 Master = semua akses + kelola akun · 🛠 Admin = atur workspace sendiri (pengaturan, template, blacklist) · 👤 Agent = blast &amp; balas saja.</p>
+      </div>
+    </div>
+  </section>
 
   <!-- ===== KONTAK ===== -->
   <section class="view" data-view="kontak">
@@ -149,13 +182,13 @@
   <section class="view" data-view="atur">
     <div class="grid g-set">
       <div class="card">
-        <h2>⚡ Preset Cepat</h2>
+        <h2>⚡ Preset Cepat <span class="ro-note">🔒 hanya Admin/Master yang bisa mengubah</span></h2>
         <div class="presets" id="presets">
           <button class="pre" data-p="aman"><h3>🐢 Aman</h3><p>Nomor baru · jeda 60–120 dtk · maks 50/hari</p></button>
           <button class="pre" data-p="normal"><h3>⚖️ Normal</h3><p>Jeda 30–70 dtk · maks 200/hari</p></button>
           <button class="pre" data-p="cepat"><h3>🚀 Cepat</h3><p>Nomor lama · jeda 20–40 dtk · lebih berisiko</p></button>
         </div>
-        <h2 class="mt">🕒 Jeda &amp; Batas</h2>
+        <h2 class="mt">🕒 Jeda &amp; Batas <span class="saved" id="savedTag"></span></h2>
         <div class="fields">
           <div><label>Jeda antar kontak (detik)<span class="i" title="Waktu tunggu acak antara satu kontak dan kontak berikutnya.">i</span></label><div class="rng"><input type="number" min="5" data-s="dmin">–<input type="number" min="5" data-s="dmax"></div></div>
           <div><label>Istirahat setiap (pesan)<span class="i" title="Setelah sekian pesan terkirim (acak di rentang ini), blast istirahat. Isi 0 untuk tanpa istirahat.">i</span></label><div class="rng"><input type="number" min="0" data-s="restEveryMin">–<input type="number" min="0" data-s="restEveryMax"></div></div>
@@ -247,6 +280,62 @@
 </nav>
 </div>
 
+
+<!-- ===== MODALS ===== -->
+<div class="mwrap hide" id="mWs"><div class="modal">
+  <h2 id="wsTitle">＋ Workspace baru</h2>
+  <div class="mute">1 workspace = 1 laptop + 1 nomor WA.</div>
+  <label>Nama workspace</label><input id="wsName" placeholder="contoh: WA Tim 2">
+  <label>Mode data</label>
+  <div class="radio">
+    <label class="ropt"><input type="radio" name="wsmode" value="open"><b>👁 Terbuka</b><small>Master bisa melihat isi kontak, laporan &amp; balasan</small></label>
+    <label class="ropt"><input type="radio" name="wsmode" value="private"><b>🔒 Privat</b><small>Master hanya melihat status &amp; jumlah</small></label>
+  </div>
+  <div class="err" id="wsErr"></div>
+  <div class="mbtns"><button data-close="mWs">Batal</button><button class="primary" id="wsSave">Simpan</button></div>
+</div></div>
+
+<div class="mwrap hide" id="mUser"><div class="modal">
+  <h2>＋ Buat ID baru</h2>
+  <div class="mute">ID baru langsung bisa login di website panel &amp; ekstensi.</div>
+  <label>Email</label><input id="nuEmail" type="email" autocomplete="off" placeholder="nama@gmail.com">
+  <label>Password awal</label><input id="nuPass" type="text" autocomplete="off" placeholder="minimal 8 karakter">
+  <label>Peran</label>
+  <div class="radio three">
+    <label class="ropt"><input type="radio" name="nurole" value="master"><b>👑 Master</b><small>semua akses</small></label>
+    <label class="ropt"><input type="radio" name="nurole" value="admin"><b>🛠 Admin</b><small>atur workspace</small></label>
+    <label class="ropt"><input type="radio" name="nurole" value="agent"><b>👤 Agent</b><small>blast &amp; balas</small></label>
+  </div>
+  <label>Workspace</label><select id="nuWs"></select>
+  <div class="err" id="nuErr"></div>
+  <div class="mbtns"><button data-close="mUser">Batal</button><button class="primary" id="nuSave">Buat ID</button></div>
+</div></div>
+
+<div class="mwrap hide" id="mEditUser"><div class="modal">
+  <h2>⋯ Atur ID</h2>
+  <div class="mute" id="euEmail"></div>
+  <label>Peran</label>
+  <div class="radio three">
+    <label class="ropt"><input type="radio" name="eurole" value="master"><b>👑 Master</b></label>
+    <label class="ropt"><input type="radio" name="eurole" value="admin"><b>🛠 Admin</b></label>
+    <label class="ropt"><input type="radio" name="eurole" value="agent"><b>👤 Agent</b></label>
+  </div>
+  <label>Workspace</label><select id="euWs"></select>
+  <div class="mbtns left"><button id="euReset">✉️ Kirim email reset password</button><button id="euToggle">⛔ Nonaktifkan</button></div>
+  <div class="err" id="euErr"></div>
+  <div class="mbtns"><button data-close="mEditUser">Batal</button><button class="primary" id="euSave">Simpan</button></div>
+</div></div>
+
+<div class="mwrap hide" id="mPass"><div class="modal">
+  <h2>🔑 Ganti Password</h2>
+  <label>Password lama</label><input id="cpOld" type="password" autocomplete="current-password">
+  <label>Password baru</label><input id="cpNew" type="password" autocomplete="new-password">
+  <div class="strength"><i id="cpBar"></i></div><div class="mute small">Kekuatan: <b id="cpLvl">-</b></div>
+  <label>Ulangi password baru</label><input id="cpNew2" type="password" autocomplete="new-password">
+  <div class="err" id="cpErr"></div>
+  <div class="mute small">Setelah diganti, perangkat lain &amp; ekstensi keluar otomatis → login ulang dengan password baru.</div>
+  <div class="mbtns"><button data-close="mPass">Batal</button><button class="primary" id="cpSave">Simpan password</button></div>
+</div></div>
 <div id="toast"></div>
 <script type="module" src="app.js"></script>
 </body>

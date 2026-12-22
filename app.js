@@ -1,17 +1,20 @@
-// #BlastWA_Jord — website panel (GitHub Pages + Firebase)
+// #BlastWA_Jord v5 — website panel (GitHub Pages + Firebase) dengan workspace & multi akun
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import {
   getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
   setPersistence, browserLocalPersistence, browserSessionPersistence,
+  createUserWithEmailAndPassword, sendPasswordResetEmail, updatePassword,
+  reauthenticateWithCredential, EmailAuthProvider, inMemoryPersistence,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import {
-  getFirestore, doc, onSnapshot, setDoc, getDoc, deleteDoc, collection, query, orderBy, limit,
+  getFirestore, doc, onSnapshot, setDoc, getDoc, getDocs, deleteDoc, collection, query, orderBy, limit,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { firebaseConfig } from './firebase-config.js';
 
 const fb = initializeApp(firebaseConfig);
 const auth = getAuth(fb);
 const db = getFirestore(fb);
+const MASTER_EMAIL = 'jordan@gmail.com';
 
 const $ = (id) => document.getElementById(id);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -23,14 +26,21 @@ const mmss = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Ma
 const today = () => new Date().toLocaleDateString('sv');
 const hourKey = () => today() + ' ' + String(new Date().getHours()).padStart(2, '0');
 
-// ---------- dokumen Firestore ----------
-const R = {
-  control: doc(db, 'bj', 'control'),
-  job: doc(db, 'bj', 'job'),
-  run: doc(db, 'bj', 'run'),
-  status: doc(db, 'bj', 'status'),
-  lists: doc(db, 'bj', 'lists'),
-};
+// ---------- dokumen Firestore (per workspace) ----------
+let curWS = null;                 // id workspace yang sedang dibuka
+let R = {};
+const IMG = (id) => doc(db, 'ws', curWS, 'img', id);
+const HISTDOC = (id) => doc(db, 'ws', curWS, 'hist', id);
+function setRefs(ws) {
+  curWS = ws;
+  R = {
+    control: doc(db, 'ws', ws, 'd', 'control'),
+    job: doc(db, 'ws', ws, 'd', 'job'),
+    run: doc(db, 'ws', ws, 'd', 'run'),
+    status: doc(db, 'ws', ws, 'd', 'status'),
+    lists: doc(db, 'ws', ws, 'd', 'lists'),
+  };
+}
 
 const DEF = {
   dmin: 30, dmax: 70, restEveryMin: 20, restEveryMax: 30, restMinMin: 5, restMinMax: 15,
@@ -48,10 +58,21 @@ let S = { ...DEF };            // pengaturan
 let job = null, run = null, status = {}, lists = { templates: [], blacklist: [], draft: {} };
 let hist = [];
 let draft = { list: '', template: '', name: '', mode: 'text', images: [] };
-let unsub = [];
+let unsub = [];                // langganan data workspace yang sedang dibuka
+let unsubG = [];               // langganan global (profil, daftar workspace, dashboard)
 let view = 'kontak', filter = 'all', q = '', viewingHist = null;
 let pvIndex = 0;
 const fullImg = new Map();
+
+// ---------- akun & workspace ----------
+let me = null;                 // { uid, email, role, ws, active }
+let wsList = [];               // [{ id, name, mode }]
+let users = [];                // khusus master
+const summaries = {};          // ringkasan per workspace untuk dashboard
+const isMaster = () => !!me && me.role === 'master';
+const canEdit = () => !!me && (me.role === 'master' || me.role === 'admin');
+const wsInfo = (id) => wsList.find((w) => w.id === id) || { id, name: id, mode: 'open' };
+const isMemberOf = (id) => !!me && me.ws === id;
 
 // ================= TOAST =================
 let tT;
@@ -74,26 +95,108 @@ $('loginForm').addEventListener('submit', async (e) => {
       ? 'Email atau password salah.' : c.includes('too-many') ? 'Terlalu banyak percobaan, coba lagi nanti.' : 'Gagal masuk: ' + (err.message || c);
   } finally { $('lBtn').disabled = false; $('lBtn').textContent = 'Masuk'; }
 });
-$('btnLogout').onclick = async () => { if (confirm('Keluar dari panel?')) await signOut(auth); };
 
-onAuthStateChanged(auth, (user) => {
+onAuthStateChanged(auth, async (user) => {
   unsub.forEach((u) => u()); unsub = [];
+  unsubG.forEach((u) => u()); unsubG = [];
+  me = null;
   $('vLogin').classList.toggle('hide', !!user);
   $('vApp').classList.toggle('hide', !user);
   if (!user) return;
-  $('who').textContent = user.email;
-  subscribe();
+  try { await initAccount(user); }
+  catch (e) {
+    console.error(e);
+    $('lErr').textContent = e.message || 'Gagal memuat akun.';
+    await signOut(auth);
+  }
 });
+
+// profil akun → workspace (master pertama kali: buat workspace "WA Utama" + pindahkan data lama)
+async function initAccount(user) {
+  const ref = doc(db, 'bjusers', user.uid);
+  let snap = await getDoc(ref);
+  if (!snap.exists() && user.email === MASTER_EMAIL) {
+    await bootstrapMaster(user);
+    snap = await getDoc(ref);
+  }
+  if (!snap.exists()) throw new Error('Akun ini belum terdaftar di panel. Hubungi master.');
+  const p = snap.data();
+  if (p.active === false) throw new Error('Akun ini dinonaktifkan oleh master.');
+  me = { uid: user.uid, email: user.email, role: p.role || 'agent', ws: p.ws, active: true };
+  $('who').textContent = user.email;
+  $('whoRole').textContent = ({ master: '👑 Master', admin: '🛠 Admin', agent: '👤 Agent' })[me.role] || me.role;
+
+  if (isMaster()) {
+    unsubG.push(onSnapshot(collection(db, 'bjws'), (s) => {
+      wsList = s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+      renderWsPicker(); renderKelola(); renderDashboard(); watchSummaries();
+    }, onErr));
+  } else {
+    // ID biasa hanya boleh membaca workspace miliknya sendiri (aturan keamanan)
+    unsubG.push(onSnapshot(doc(db, 'bjws', me.ws), (s) => {
+      wsList = s.exists() ? [{ id: me.ws, ...s.data() }] : [{ id: me.ws, name: me.ws, mode: 'open' }];
+      renderWsPicker();
+    }, onErr));
+  }
+  if (isMaster()) unsubG.push(onSnapshot(collection(db, 'bjusers'), (s) => {
+    users = s.docs.map((d) => ({ uid: d.id, ...d.data() })).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    renderKelola(); renderDashboard();
+  }, onErr));
+
+  document.body.classList.toggle('is-master', isMaster());
+  document.body.classList.toggle('no-edit', !canEdit());
+  let start = me.ws;
+  try { const last = localStorage.getItem('bj_ws'); if (isMaster() && last) start = last; } catch {}
+  openWS(start, true);
+}
+
+async function bootstrapMaster(user) {
+  const WS = 'utama';
+  await setDoc(doc(db, 'bjws', WS), { name: 'WA Utama', mode: 'open', createdAt: Date.now() }, { merge: true });
+  await setDoc(doc(db, 'bjusers', user.uid), { email: user.email, role: 'master', ws: WS, active: true, createdAt: Date.now() });
+  // pindahkan data v4 (jika ada) ke workspace "WA Utama"
+  try {
+    for (const k of ['control', 'job', 'run', 'status', 'lists']) {
+      const s = await getDoc(doc(db, 'bj', k));
+      if (s.exists()) await setDoc(doc(db, 'ws', WS, 'd', k), s.data());
+    }
+    for (const [from, to] of [['bjimg', 'img'], ['bjhist', 'hist']]) {
+      const s = await getDocs(collection(db, from));
+      for (const d of s.docs) await setDoc(doc(db, 'ws', WS, to, d.id), d.data());
+    }
+    toast('Data v4 dipindahkan ke workspace "WA Utama" ✅');
+  } catch (e) { console.warn('migrasi', e); }
+}
+
+// buka workspace (data panel) — master boleh buka semua yang 👁 Terbuka
+function openWS(ws, initial) {
+  if (!ws) return;
+  const info = wsInfo(ws);
+  const blocked = isMaster() && !isMemberOf(ws) && info.mode === 'private';
+  unsub.forEach((u) => u()); unsub = [];
+  job = null; run = null; status = {}; hist = []; lists = { templates: [], blacklist: [], draft: {} };
+  draft = { list: '', template: '', name: '', mode: 'text', images: [] };
+  $('list').value = ''; $('template').value = ''; $('jobName').value = '';
+  fullImg.clear(); viewingHist = null; settingsDirty = false;
+  if ($('savedTag')) { $('savedTag').textContent = ''; $('savedTag').className = 'saved'; }
+  setRefs(ws);
+  try { localStorage.setItem('bj_ws', ws); } catch {}
+  document.body.classList.toggle('ws-blocked', blocked);
+  renderWsPicker();
+  if (blocked) { renderAll(); if (!initial) go('dashboard'); return; }
+  subscribe();
+  renderAll(); renderThumbs(); renderMode();
+}
 
 function onErr(e) {
   console.error(e);
-  if (String(e.code).includes('permission-denied')) toast('Akses database ditolak. Pastikan aturan Firestore (Rules) sudah dipasang.', true);
+  if (String(e.code).includes('permission-denied')) toast('Akses ditolak untuk data ini (cek peran / workspace / aturan Firestore).', true);
 }
 
 function subscribe() {
   unsub.push(onSnapshot(R.control, (s) => {
     const d = s.data() || {};
-    S = { ...DEF, ...J(d.settings, {}) };
+    if (!settingsDirty) S = { ...DEF, ...J(d.settings, {}) }; // perubahan yang belum tersimpan tidak ditimpa
     renderSettings(); renderEstimate(); renderBanner();
   }, onErr));
   unsub.push(onSnapshot(R.job, (s) => { job = J((s.data() || {}).data, null); renderAll(); }, onErr));
@@ -109,7 +212,7 @@ function subscribe() {
     if (lists.draft && (!draft.at || (lists.draft.savedBy !== deviceId && lists.draft.at > draft.at))) applyDraft(lists.draft);
     renderTemplates(); renderBlacklist(); renderCheck();
   }, onErr));
-  unsub.push(onSnapshot(query(collection(db, 'bjhist'), orderBy('createdAt', 'desc'), limit(30)), (s) => {
+  unsub.push(onSnapshot(query(collection(db, 'ws', curWS, 'hist'), orderBy('createdAt', 'desc'), limit(30)), (s) => {
     hist = s.docs.map((d) => J(d.data().data, null)).filter(Boolean);
     renderHist(); renderCheck();
   }, onErr));
@@ -119,7 +222,7 @@ function subscribe() {
 // ================= HEARTBEAT PANEL =================
 const deviceId = (() => { try { let d = localStorage.getItem('bj_dev'); if (!d) { d = uid(); localStorage.setItem('bj_dev', d); } return d; } catch { return uid(); } })();
 function panelBeat() {
-  if (!auth.currentUser || document.visibilityState !== 'visible') return;
+  if (!auth.currentUser || !R.control || document.body.classList.contains('ws-blocked')) return; // tanda panel terbuka tetap dikirim walau tab sedang tidak dilihat
   setDoc(R.control, { panelAt: Date.now() }, { merge: true }).catch(() => {});
 }
 setInterval(panelBeat, 30000);
@@ -127,7 +230,9 @@ document.addEventListener('visibilitychange', panelBeat);
 
 // ================= NAVIGASI =================
 function go(v) {
+  if ((v === 'dashboard' || v === 'kelola') && me && !isMaster()) v = 'kontak';
   view = v;
+  if (v === 'dashboard') renderDashboard();
   $$('.view').forEach((el) => el.classList.toggle('on', el.dataset.view === v));
   $$('[data-v]').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
   try { localStorage.setItem('bj_view', v); } catch {}
@@ -225,6 +330,7 @@ function renderBlacklist() {
   if (document.activeElement !== $('blList')) $('blList').value = bl.join('\n');
 }
 $('btnBlSave').onclick = async () => {
+  if (!canEdit()) return toast('Hanya Admin/Master yang bisa mengubah blacklist.', true);
   const arr = [...new Set($('blList').value.split(/\r?\n/).map((l) => normPhone(l.split(/[,;\t]/)[0])).filter((p) => p.length >= 10 && p.length <= 15))];
   await setDoc(R.lists, { blacklist: JSON.stringify(arr) }, { merge: true }).catch(onErr);
   toast(`Blacklist disimpan (${arr.length} nomor).`);
@@ -272,7 +378,7 @@ async function addImages(files) {
       if (data.length > 900000) data = await compress(f, 1024, 0.7);
       const thumb = await compress(f, 240, 0.7);
       const id = uid();
-      await setDoc(doc(db, 'bjimg', id), { data, name: f.name, createdAt: Date.now() });
+      await setDoc(IMG(id), { data, name: f.name, createdAt: Date.now() });
       fullImg.set(id, data);
       draft.images = [...(draft.images || []), { id, name: f.name, thumb }];
       if (draft.mode === 'text') draft.mode = 'both';
@@ -296,7 +402,7 @@ function renderThumbs() {
     if (!draft.images.length && draft.mode !== 'text') draft.mode = 'text';
     saveDraft(); renderThumbs(); renderMode(); renderPreview();
     const inUse = job && run && run.running && (job.images || []).includes(im.id);
-    if (!inUse) deleteDoc(doc(db, 'bjimg', im.id)).catch(() => {});
+    if (!inUse) deleteDoc(IMG(im.id)).catch(() => {});
   }));
   $('addImg').classList.toggle('hide', imgs.length >= 3);
   $('imgInfo').textContent = imgs.length ? `${imgs.length} foto · tiap kontak dapat 1 foto acak · foto sudah dikecilkan otomatis` : 'Belum ada foto. Maks 3 foto, tiap kontak dapat 1 foto acak. Foto otomatis dikecilkan.';
@@ -304,7 +410,7 @@ function renderThumbs() {
 
 async function getFull(id) {
   if (fullImg.has(id)) return fullImg.get(id);
-  const s = await getDoc(doc(db, 'bjimg', id));
+  const s = await getDoc(IMG(id));
   const d = s.exists() ? s.data().data : null;
   if (d) fullImg.set(id, d);
   return d;
@@ -341,6 +447,7 @@ $('tplSel').onchange = () => {
   saveDraft(); renderMode(); renderPreview(); renderCheck();
 };
 $('tplSave').onclick = async () => {
+  if (!canEdit()) return toast('Hanya Admin/Master yang bisa menyimpan template.', true);
   if (!draft.template.trim()) return toast('Pesan masih kosong.', true);
   const cur = lists.templates[$('tplSel').value];
   const name = prompt('Nama template:', cur ? cur.name : draft.name || 'Template baru'); if (!name) return;
@@ -352,6 +459,7 @@ $('tplSave').onclick = async () => {
   toast('Template disimpan 💾');
 };
 $('tplDel').onclick = async () => {
+  if (!canEdit()) return toast('Hanya Admin/Master yang bisa menghapus template.', true);
   const i = $('tplSel').value; if (i === '') return toast('Pilih template dulu.', true);
   if (!confirm(`Hapus template "${lists.templates[i].name}"?`)) return;
   const arr = lists.templates.filter((_, k) => k !== +i);
@@ -359,10 +467,22 @@ $('tplDel').onclick = async () => {
 };
 
 // ================= TAB PENGATURAN =================
-let setT;
+let setT, settingsDirty = false;
+function showSaved(ok) {
+  const el = $('savedTag'); if (!el) return;
+  el.textContent = ok ? '✓ Tersimpan' : '⚠ Gagal menyimpan';
+  el.className = 'saved ' + (ok ? 'ok' : 'bad');
+}
 function saveSettings() {
+  if (!canEdit()) return;
+  settingsDirty = true;
+  const el = $('savedTag'); if (el) { el.textContent = 'Menyimpan...'; el.className = 'saved wait'; }
   clearTimeout(setT);
-  setT = setTimeout(() => setDoc(R.control, { settings: JSON.stringify(S) }, { merge: true }).catch(onErr), 600);
+  setT = setTimeout(async () => {
+    try { await setDoc(R.control, { settings: JSON.stringify(S) }, { merge: true }); showSaved(true); }
+    catch (e) { onErr(e); showSaved(false); }
+    finally { settingsDirty = false; }
+  }, 600);
 }
 function renderSettings() {
   $$('[data-s]').forEach((el) => {
@@ -382,7 +502,7 @@ $$('[data-s]').forEach((el) => el.addEventListener(el.type === 'checkbox' ? 'cha
   saveSettings(); renderEstimate(); renderCheck();
   if (el.type === 'checkbox') renderSettings();
 }));
-$$('.pre').forEach((b) => (b.onclick = () => { Object.assign(S, PRESETS[b.dataset.p]); saveSettings(); renderSettings(); renderEstimate(); toast(`Preset ${b.querySelector('h3').textContent} dipakai.`); }));
+$$('.pre').forEach((b) => (b.onclick = () => { if (!canEdit()) return; Object.assign(S, PRESETS[b.dataset.p]); saveSettings(); renderSettings(); renderEstimate(); toast(`Preset ${b.querySelector('h3').textContent} dipakai.`); }));
 
 function renderEstimate() {
   const n = computeTargets().items.length;
@@ -419,7 +539,7 @@ async function archiveCurrent() {
     id: job.id, name: job.name, createdAt: job.createdAt, total: job.items.length, done: run.index, ok,
     fail: run.log.length - ok, replied: (run.replied || []).length, status: run.stopReason || (run.running ? 'berjalan' : 'berhenti'), log: run.log,
   };
-  await setDoc(doc(db, 'bjhist', job.id), { data: JSON.stringify(sum), createdAt: job.createdAt || Date.now() });
+  await setDoc(HISTDOC(job.id), { data: JSON.stringify(sum), createdAt: job.createdAt || Date.now() });
 }
 
 async function startJob(items, name, opts = {}) {
@@ -654,3 +774,194 @@ window.addEventListener('resize', () => renderChats());
 
 // buka tab terakhir yang dipakai (dipanggil paling akhir supaya semua fungsi sudah siap)
 go((() => { try { return localStorage.getItem('bj_view') || 'kontak'; } catch { return 'kontak'; } })());
+
+// =====================================================================
+// ======================  FITUR v5  ===================================
+// =====================================================================
+
+// ---------- pemilih workspace + label mode ----------
+function renderWsPicker() {
+  const sel = $('wsSel'); if (!sel || !me) return;
+  sel.innerHTML = wsList.map((w) => `<option value="${esc(w.id)}">🗂 ${esc(w.name)}${w.mode === 'private' ? ' 🔒' : ''}${w.id === me.ws ? ' (saya)' : ''}</option>`).join('');
+  if (curWS) sel.value = curWS;
+  sel.disabled = !isMaster() || wsList.length < 2;
+  const info = wsInfo(curWS);
+  const lab = $('wsMode');
+  lab.className = 'pill ' + (info.mode === 'private' ? 'off' : 'on');
+  lab.querySelector('span').textContent = info.mode === 'private' ? '🔒 Privat · tidak terlihat master' : '👁 Data workspace ini bisa dilihat master';
+}
+$('wsSel').addEventListener('change', (e) => openWS(e.target.value));
+
+// ---------- ringkasan per workspace (untuk dashboard) ----------
+const sumUnsub = {};
+function watchSummaries() {
+  if (!isMaster()) return;
+  for (const w of wsList) {
+    if (sumUnsub[w.id]) continue;
+    sumUnsub[w.id] = onSnapshot(doc(db, 'ws', w.id, 'pub', 'summary'), (s) => { summaries[w.id] = s.data() || {}; renderDashboard(); }, () => {});
+    unsubG.push(() => { sumUnsub[w.id](); delete sumUnsub[w.id]; });
+  }
+}
+
+function renderDashboard() {
+  const box = $('dashGrid'); if (!box || !isMaster()) return;
+  if (!wsList.length) { box.innerHTML = '<p class="mute">Belum ada workspace.</p>'; return; }
+  box.innerHTML = wsList.map((w) => {
+    const s = summaries[w.id] || {};
+    const online = Date.now() - (s.laptopAt || 0) < 90000;
+    const members = users.filter((u) => u.ws === w.id).map((u) => u.email.split('@')[0]).join(', ') || '—';
+    const priv = w.mode === 'private' && !isMemberOf(w.id);
+    const pct = s.total ? Math.round(((s.index || 0) / s.total) * 100) : 0;
+    const state = s.running ? (online ? `<span class="green">⏳ BERJALAN · ${s.index || 0}/${s.total || 0}</span>` : '<span class="red">⚠️ LAPTOP OFFLINE</span>')
+      : s.total ? `<span class="mute">⏸ ${s.stopReason === 'done' ? 'SELESAI' : 'BERHENTI'} · ${s.index || 0}/${s.total}</span>` : '<span class="mute">Belum ada blast</span>';
+    const offFor = s.laptopAt ? Math.round((Date.now() - s.laptopAt) / 60000) : null;
+    return `<div class="wcard">
+      <div class="wtop"><b>🗂 ${esc(w.name)}</b><span class="md ${w.mode === 'private' ? 'm-p' : 'm-o'}">${w.mode === 'private' ? '🔒 Privat' : '👁 Terbuka'}</span></div>
+      <div class="mute small">💻 <span class="dot ${online ? 'on' : 'off'}"></span> ${online ? 'Laptop online' : offFor !== null ? `Laptop offline ${offFor} mnt` : 'Laptop belum terhubung'}${online ? (s.waAuth ? ' · 💬 WA terhubung' : ' · 💬 WA belum siap') : ''}</div>
+      <div class="wstate">${state}</div>
+      <div class="bar"><i style="width:${pct}%"></i></div>
+      <div class="kv"><span>Terkirim hari ini</span><b class="green">${s.dailyCount || 0}</b></div>
+      <div class="kv"><span>Belum dibalas</span><b class="${s.unreadCount ? 'red' : ''}">${priv ? '🔒' : s.unreadCount || 0}</b></div>
+      ${priv ? '<div class="kv"><span>Isi kontak &amp; laporan</span><b class="mute">🔒 privat</b></div>' : `<div class="kv"><span>Blast</span><b>${esc(s.jobName || '—')}</b></div>`}
+      <div class="kv"><span>Anggota</span><b>${esc(members)}</b></div>
+      <button class="wide mini" data-openws="${esc(w.id)}" ${priv ? 'disabled' : ''}>${priv ? '🔒 Hanya status' : 'Buka workspace →'}</button>
+    </div>`;
+  }).join('');
+  $$('[data-openws]').forEach((b) => (b.onclick = () => { openWS(b.dataset.openws); go('laporan'); }));
+}
+setInterval(() => { if (isMaster() && view === 'dashboard') renderDashboard(); }, 15000);
+
+// ---------- kelola akun & workspace (master) ----------
+const ROLE = { master: ['MASTER', 'r-m'], admin: ['ADMIN', 'r-a'], agent: ['AGENT', 'r-g'] };
+function renderKelola() {
+  if (!isMaster() || !$('wsBox')) return;
+  $('wsBox').innerHTML = wsList.map((w) => `
+    <div class="wcard">
+      <div class="wtop"><b>${esc(w.name)}</b>
+        <span><span class="md ${w.mode === 'private' ? 'm-p' : 'm-o'}">${w.mode === 'private' ? '🔒 Privat' : '👁 Terbuka'}</span>
+        <button class="mini" data-wsedit="${esc(w.id)}">✎</button></span></div>
+      ${users.filter((u) => u.ws === w.id).map((u) => `<div class="urow ${u.active === false ? 'dim' : ''}"><span class="role ${ROLE[u.role][1]}">${ROLE[u.role][0]}</span><span class="em">${esc(u.email)}</span><span class="mute small">${u.active === false ? '⛔ nonaktif' : ''}</span></div>`).join('') || '<div class="mute small">Belum ada anggota.</div>'}
+    </div>`).join('');
+  $('userBody').innerHTML = users.map((u) => `<tr class="${u.active === false ? 'dim' : ''}">
+      <td>${esc(u.email)}</td>
+      <td><span class="role ${ROLE[u.role][1]}">${ROLE[u.role][0]}</span></td>
+      <td>${esc(wsInfo(u.ws).name)}</td>
+      <td class="${u.active === false ? 'red' : 'green'}">${u.active === false ? 'nonaktif' : 'aktif'}</td>
+      <td>${u.uid === me.uid ? '<span class="mute small">anda</span>' : `<button class="mini" data-uedit="${esc(u.uid)}">⋯ Atur</button>`}</td></tr>`).join('');
+  $$('[data-wsedit]').forEach((b) => (b.onclick = () => openWsModal(b.dataset.wsedit)));
+  $$('[data-uedit]').forEach((b) => (b.onclick = () => openUserModal(b.dataset.uedit)));
+  const opts = wsList.map((w) => `<option value="${esc(w.id)}">🗂 ${esc(w.name)} (${w.mode === 'private' ? '🔒 Privat' : '👁 Terbuka'})</option>`).join('');
+  $('nuWs').innerHTML = opts; $('euWs').innerHTML = opts;
+}
+
+function modal(id, show) { $(id).classList.toggle('hide', !show); }
+$$('[data-close]').forEach((b) => (b.onclick = () => modal(b.dataset.close, false)));
+
+// --- workspace baru / ubah ---
+let editingWs = null;
+$('btnNewWs').onclick = () => openWsModal(null);
+function openWsModal(id) {
+  editingWs = id;
+  const w = id ? wsInfo(id) : { name: '', mode: 'open' };
+  $('wsTitle').textContent = id ? '✎ Ubah workspace' : '＋ Workspace baru';
+  $('wsName').value = w.name || '';
+  $$('[name=wsmode]').forEach((r) => (r.checked = r.value === (w.mode || 'open')));
+  $('wsErr').textContent = '';
+  modal('mWs', true);
+}
+$('wsSave').onclick = async () => {
+  const name = $('wsName').value.trim();
+  const mode = ($$('[name=wsmode]').find((r) => r.checked) || {}).value || 'open';
+  if (!name) { $('wsErr').textContent = 'Isi nama workspace.'; return; }
+  const id = editingWs || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) + '-' + Math.random().toString(36).slice(2, 6);
+  try {
+    await setDoc(doc(db, 'bjws', id), editingWs ? { name, mode } : { name, mode, createdAt: Date.now() }, { merge: true });
+    modal('mWs', false); toast(editingWs ? 'Workspace diubah ✅' : 'Workspace dibuat ✅');
+  } catch (e) { $('wsErr').textContent = 'Gagal: ' + (e.message || e.code); }
+};
+
+// --- buat ID baru (pakai instance Firebase kedua supaya master tidak ikut keluar) ---
+$('btnNewUser').onclick = () => {
+  if (!wsList.length) return toast('Buat workspace dulu.', true);
+  $('nuEmail').value = ''; $('nuPass').value = ''; $('nuErr').textContent = '';
+  $$('[name=nurole]').forEach((r) => (r.checked = r.value === 'agent'));
+  modal('mUser', true);
+};
+let creator = null;
+$('nuSave').onclick = async () => {
+  const email = $('nuEmail').value.trim().toLowerCase(), pass = $('nuPass').value;
+  const role = ($$('[name=nurole]').find((r) => r.checked) || {}).value || 'agent';
+  const ws = $('nuWs').value;
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { $('nuErr').textContent = 'Email tidak valid.'; return; }
+  if (pass.length < 8) { $('nuErr').textContent = 'Password minimal 8 karakter.'; return; }
+  $('nuSave').disabled = true; $('nuSave').textContent = 'Membuat...';
+  try {
+    if (!creator) creator = getAuth(initializeApp(firebaseConfig, 'creator'));
+    await setPersistence(creator, inMemoryPersistence);
+    const cred = await createUserWithEmailAndPassword(creator, email, pass);
+    await setDoc(doc(db, 'bjusers', cred.user.uid), { email, role, ws, active: true, createdAt: Date.now(), createdBy: me.email });
+    await signOut(creator);
+    modal('mUser', false); toast(`ID ${email} dibuat ✅`);
+  } catch (e) {
+    const c = e.code || '';
+    $('nuErr').textContent = c.includes('email-already-in-use') ? 'Email ini sudah terdaftar.' : c.includes('operation-not-allowed') || c.includes('admin-restricted')
+      ? 'Pendaftaran akun di Firebase masih dimatikan (Authentication → Settings → User actions → Enable create).' : 'Gagal: ' + (e.message || c);
+  } finally { $('nuSave').disabled = false; $('nuSave').textContent = 'Buat ID'; }
+};
+
+// --- atur ID (peran, workspace, aktif, reset password) ---
+let editingUser = null;
+function openUserModal(id) {
+  const u = users.find((x) => x.uid === id); if (!u) return;
+  editingUser = u;
+  $('euEmail').textContent = u.email;
+  $$('[name=eurole]').forEach((r) => (r.checked = r.value === u.role));
+  $('euWs').value = u.ws;
+  $('euToggle').textContent = u.active === false ? '✅ Aktifkan lagi' : '⛔ Nonaktifkan';
+  $('euErr').textContent = '';
+  modal('mEditUser', true);
+}
+$('euSave').onclick = async () => {
+  const role = ($$('[name=eurole]').find((r) => r.checked) || {}).value || editingUser.role;
+  try { await setDoc(doc(db, 'bjusers', editingUser.uid), { role, ws: $('euWs').value }, { merge: true }); modal('mEditUser', false); toast('Perubahan disimpan ✅'); }
+  catch (e) { $('euErr').textContent = 'Gagal: ' + (e.message || e.code); }
+};
+$('euToggle').onclick = async () => {
+  const on = editingUser.active === false;
+  if (!on && !confirm(`Nonaktifkan ${editingUser.email}? ID ini langsung tidak bisa membuka data lagi.`)) return;
+  try { await setDoc(doc(db, 'bjusers', editingUser.uid), { active: on }, { merge: true }); modal('mEditUser', false); toast(on ? 'ID diaktifkan ✅' : 'ID dinonaktifkan ⛔'); }
+  catch (e) { $('euErr').textContent = 'Gagal: ' + (e.message || e.code); }
+};
+$('euReset').onclick = async () => {
+  try { await sendPasswordResetEmail(auth, editingUser.email); toast(`Email reset password dikirim ke ${editingUser.email}`); }
+  catch (e) { $('euErr').textContent = 'Gagal kirim email reset (email harus asli & aktif): ' + (e.message || e.code); }
+};
+
+// ---------- menu akun + ganti password ----------
+$('btnAccount').onclick = (e) => { e.stopPropagation(); $('accMenu').classList.toggle('hide'); };
+document.addEventListener('click', () => $('accMenu').classList.add('hide'));
+$('miLogout').onclick = async () => { if (confirm('Keluar dari panel?')) await signOut(auth); };
+$('miPass').onclick = () => { $('cpOld').value = ''; $('cpNew').value = ''; $('cpNew2').value = ''; $('cpErr').textContent = ''; strength(''); modal('mPass', true); };
+function strength(p) {
+  let sc = 0; if (p.length >= 8) sc++; if (p.length >= 12) sc++; if (/[A-Z]/.test(p) && /[a-z]/.test(p)) sc++; if (/\d/.test(p)) sc++; if (/[^\w]/.test(p)) sc++;
+  const lv = sc <= 2 ? ['lemah', 'var(--red)', 33] : sc <= 3 ? ['sedang', 'var(--amber)', 66] : ['kuat', 'var(--green)', 100];
+  $('cpBar').style.width = (p ? lv[2] : 0) + '%'; $('cpBar').style.background = lv[1];
+  $('cpLvl').textContent = p ? lv[0] : '-';
+}
+$('cpNew').addEventListener('input', (e) => strength(e.target.value));
+$('cpSave').onclick = async () => {
+  const o = $('cpOld').value, n = $('cpNew').value, n2 = $('cpNew2').value;
+  if (n.length < 8) { $('cpErr').textContent = 'Password baru minimal 8 karakter.'; return; }
+  if (n !== n2) { $('cpErr').textContent = 'Ulangi password tidak sama.'; return; }
+  $('cpSave').disabled = true;
+  try {
+    const u = auth.currentUser;
+    await reauthenticateWithCredential(u, EmailAuthProvider.credential(u.email, o));
+    await updatePassword(u, n);
+    modal('mPass', false);
+    toast('Password berhasil diganti ✅ Ekstensi di laptop perlu login ulang dengan password baru.');
+  } catch (e) {
+    const c = e.code || '';
+    $('cpErr').textContent = c.includes('invalid') || c.includes('wrong') ? 'Password lama salah.' : c.includes('weak') ? 'Password baru terlalu lemah.' : 'Gagal: ' + (e.message || c);
+  } finally { $('cpSave').disabled = false; }
+};
