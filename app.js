@@ -1,4 +1,4 @@
-// #BlastWA_Jord v5 — website panel (GitHub Pages + Firebase) dengan workspace & multi akun
+// #BlastWA_Jord v5.1 — website panel (GitHub Pages + Firebase) dengan workspace & multi akun
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import {
   getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut,
@@ -47,6 +47,7 @@ const DEF = {
   perHour: 60, daily: 200, workOn: true, workStart: '09:00', workEnd: '22:00',
   typing: true, dedupe: true, requirePanel: true,
   notifChrome: true, notifHP: true, sound: true, remindMin: 10,
+  autoSave: false, saveMode: 'wa',
 };
 const PRESETS = {
   aman: { dmin: 60, dmax: 120, restEveryMin: 15, restEveryMax: 20, restMinMin: 10, restMinMax: 20, perHour: 30, daily: 50 },
@@ -63,6 +64,7 @@ let unsubG = [];               // langganan global (profil, daftar workspace, da
 let view = 'kontak', filter = 'all', q = '', viewingHist = null;
 let pvIndex = 0;
 const fullImg = new Map();
+let vault = new Map();          // Brankas: nomor yang pernah berhasil di-blast
 
 // ---------- akun & workspace ----------
 let me = null;                 // { uid, email, role, ws, active }
@@ -177,7 +179,7 @@ function openWS(ws, initial) {
   job = null; run = null; status = {}; hist = []; lists = { templates: [], blacklist: [], draft: {} };
   draft = { list: '', template: '', name: '', mode: 'text', images: [] };
   $('list').value = ''; $('template').value = ''; $('jobName').value = '';
-  fullImg.clear(); viewingHist = null; settingsDirty = false;
+  fullImg.clear(); viewingHist = null; settingsDirty = false; vault = new Map(); vaultPending.clear();
   if ($('savedTag')) { $('savedTag').textContent = ''; $('savedTag').className = 'saved'; }
   setRefs(ws);
   try { localStorage.setItem('bj_ws', ws); } catch {}
@@ -200,7 +202,7 @@ function subscribe() {
     renderSettings(); renderEstimate(); renderBanner();
   }, onErr));
   unsub.push(onSnapshot(R.job, (s) => { job = J((s.data() || {}).data, null); renderAll(); }, onErr));
-  unsub.push(onSnapshot(R.run, (s) => { run = J((s.data() || {}).data, null); renderAll(); }, onErr));
+  unsub.push(onSnapshot(R.run, (s) => { run = J((s.data() || {}).data, null); renderAll(); syncVault(); }, onErr));
   unsub.push(onSnapshot(R.status, (s) => {
     const d = s.data() || {};
     status = { laptopAt: d.laptopAt || 0, wa: J(d.wa, {}), unread: J(d.unread, []), unreadAt: d.unreadAt || 0 };
@@ -214,7 +216,11 @@ function subscribe() {
   }, onErr));
   unsub.push(onSnapshot(query(collection(db, 'ws', curWS, 'hist'), orderBy('createdAt', 'desc'), limit(30)), (s) => {
     hist = s.docs.map((d) => J(d.data().data, null)).filter(Boolean);
-    renderHist(); renderCheck();
+    renderHist(); renderCheck(); syncVault();
+  }, onErr));
+  unsub.push(onSnapshot(collection(db, 'ws', curWS, 'vault'), (s) => {
+    vault = new Map(s.docs.map((d) => [d.id, d.data()]));
+    renderVault(); renderTags(); syncVault();
   }, onErr));
   panelBeat();
 }
@@ -299,13 +305,14 @@ function saveDraft() {
 function applyDraft(d) {
   draft = { list: '', template: '', name: '', mode: 'text', images: [], ...d };
   if (document.activeElement !== $('list')) $('list').value = draft.list;
+  renderTagsSoon();
   if (document.activeElement !== $('template')) $('template').value = draft.template;
   if (document.activeElement !== $('jobName')) $('jobName').value = draft.name;
   renderMode(); renderThumbs(); renderCheck(); renderPreview(); renderEstimate();
 }
 
 // ================= TAB KONTAK =================
-$('list').addEventListener('input', () => { draft.list = $('list').value; saveDraft(); renderCheck(); renderEstimate(); });
+$('list').addEventListener('input', () => { draft.list = $('list').value; saveDraft(); renderCheck(); renderEstimate(); renderTagsSoon(); });
 $('fileCsv').addEventListener('change', async (e) => {
   const f = e.target.files[0]; if (!f) return;
   const lines = (await f.text()).split(/\r?\n/).filter((l) => /\d{6,}/.test(l));
@@ -663,10 +670,10 @@ function renderReport() {
       : '<tr><td colspan="4" class="empty">Antrean kosong.</td></tr>';
     return;
   }
-  $('thead').innerHTML = '<tr><th>#</th><th>Nomor</th><th>Nama</th><th>Foto</th><th>Status</th><th>Waktu</th></tr>';
+  $('thead').innerHTML = '<tr><th>#</th><th>Nomor</th><th>Nama</th><th>Foto</th><th>Kontak</th><th>Status</th><th>Waktu</th></tr>';
   const rows = c.log.map((l, i) => ({ ...l, i })).filter((l) => (filter === 'all' || (filter === 'ok' ? l.s === 'ok' : l.s !== 'ok')) && match(l)).reverse();
-  $('tbody').innerHTML = rows.length ? rows.slice(0, 1000).map((l) => `<tr><td>${l.i + 1}</td><td>${esc(l.p)}</td><td>${esc(l.n)}</td><td>${l.img ? imgName(l.img) : '—'}</td><td class="${CLS[l.s] || ''}" title="${esc(l.m || '')}">${esc(LABEL[l.s] || l.s)}</td><td>${esc((l.t || '').slice(11, 19))}</td></tr>`).join('')
-    : '<tr><td colspan="6" class="empty">Belum ada laporan.</td></tr>';
+  $('tbody').innerHTML = rows.length ? rows.slice(0, 1000).map((l) => `<tr><td>${l.i + 1}</td><td>${esc(l.p)}</td><td>${esc(l.n)}</td><td>${l.img ? imgName(l.img) : '—'}</td><td>${l.c === 'ok' ? '<span class="st-ok">✓ disimpan</span>' : l.c === 'gagal' ? '<span class="st-warn">✗ gagal</span>' : '—'}</td><td class="${CLS[l.s] || ''}" title="${esc(l.m || '')}">${esc(LABEL[l.s] || l.s)}</td><td>${esc((l.t || '').slice(11, 19))}</td></tr>`).join('')
+    : '<tr><td colspan="7" class="empty">Belum ada laporan.</td></tr>';
 }
 $('search').addEventListener('input', (e) => { q = e.target.value.trim(); renderReport(); });
 $$('.chip[data-f]').forEach((b) => (b.onclick = () => { $$('.chip[data-f]').forEach((x) => x.classList.toggle('active', x === b)); filter = b.dataset.f; renderReport(); }));
@@ -687,7 +694,7 @@ $('btnCopyFail').onclick = async () => {
 $('btnExport').onclick = () => {
   const c = curLog(); if (!c.log.length) return toast('Belum ada laporan.', true);
   const qq = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const rows = [['nomor', 'nama', 'status', 'waktu', 'keterangan'], ...c.log.map((l) => [l.p, l.n, LABEL[l.s] || l.s, l.t, l.m || ''])];
+  const rows = [['nomor', 'nama', 'status', 'kontak disimpan', 'waktu', 'keterangan'], ...c.log.map((l) => [l.p, l.n, LABEL[l.s] || l.s, l.c === 'ok' ? 'ya' : l.c === 'gagal' ? 'gagal' : '', l.t, l.m || ''])];
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map((r) => r.map(qq).join(',')).join('\n')], { type: 'text/csv' }));
   a.download = `laporan-${(c.name || 'blast').replace(/[^\w-]+/g, '_')}-${today()}.csv`;
@@ -965,3 +972,108 @@ $('cpSave').onclick = async () => {
     $('cpErr').textContent = c.includes('invalid') || c.includes('wrong') ? 'Password lama salah.' : c.includes('weak') ? 'Password baru terlalu lemah.' : 'Gagal: ' + (e.message || c);
   } finally { $('cpSave').disabled = false; }
 };
+
+
+// =====================================================================
+// ======================  FITUR v5.1  =================================
+// =====================================================================
+
+// ---------- Brankas: isi otomatis dari laporan blast & riwayat ----------
+const vaultPending = new Set();
+let vaultT;
+function syncVault() { clearTimeout(vaultT); vaultT = setTimeout(doSyncVault, 800); }
+async function doSyncVault() {
+  if (!curWS || document.body.classList.contains('ws-blocked') || !auth.currentUser) return;
+  const sources = [];
+  for (const h of hist) if (h && h.id) sources.push({ id: h.id, name: h.name, log: h.log || [] });
+  if (job && run && run.jobId === job.id) sources.push({ id: job.id, name: job.name, log: run.log || [] });
+  const upd = new Map();
+  for (const src of sources) {
+    for (const l of src.log) {
+      if (l.s !== 'ok' || !l.p) continue;
+      const cur = upd.get(l.p) || vault.get(l.p) || { p: l.p, n: '', jobs: [], lastName: '', lastAt: 0 };
+      if ((cur.jobs || []).includes(src.id)) continue;
+      const at = Date.parse(String(l.t || '').replace(' ', 'T')) || Date.now();
+      const next = { ...cur, n: l.n || cur.n || '', jobs: [...(cur.jobs || []), src.id].slice(-50) };
+      if (at >= (cur.lastAt || 0)) { next.lastAt = at; next.lastName = src.name || ''; }
+      upd.set(l.p, next);
+    }
+  }
+  const todo = [...upd.entries()].filter(([p]) => !vaultPending.has(p));
+  for (let i = 0; i < todo.length; i += 50) {
+    const chunk = todo.slice(i, i + 50);
+    chunk.forEach(([p]) => vaultPending.add(p));
+    await Promise.all(chunk.map(([p, d]) => setDoc(doc(db, 'ws', curWS, 'vault', p), d).catch(() => {}).finally(() => vaultPending.delete(p))));
+  }
+}
+
+const fmtDate = (t) => t ? new Date(t).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' }) : '';
+let vq = '';
+function renderVault() {
+  const all = [...vault.values()].sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
+  $('vaultCount').textContent = `${all.length} nomor`;
+  const q2 = vq.toLowerCase();
+  const rows = all.filter((v) => !q2 || v.p.includes(q2) || String(v.n || '').toLowerCase().includes(q2));
+  $('vaultBody').innerHTML = rows.length ? rows.slice(0, 300).map((v) => `<tr><td>${esc(v.p)}</td><td>${esc(v.n || '—')}</td><td>${esc(v.lastName || '')}${v.lastAt ? ' · ' + fmtDate(v.lastAt) : ''}</td><td>${(v.jobs || []).length}×</td></tr>`).join('')
+    + (rows.length > 300 ? `<tr><td colspan="4" class="empty">+${rows.length - 300} nomor lagi (pakai pencarian atau Export CSV)</td></tr>` : '')
+    : `<tr><td colspan="4" class="empty">${all.length ? 'Tidak ada yang cocok.' : 'Brankas masih kosong. Nomor yang berhasil di-blast otomatis masuk ke sini.'}</td></tr>`;
+}
+$('vaultSearch').addEventListener('input', (e) => { vq = e.target.value.trim(); renderVault(); });
+$('btnVaultExport').onclick = () => {
+  const all = [...vault.values()].sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
+  if (!all.length) return toast('Brankas masih kosong.', true);
+  const qq = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = [['nomor', 'nama', 'blast terakhir', 'tanggal', 'jumlah blast'], ...all.map((v) => [v.p, v.n || '', v.lastName || '', v.lastAt ? new Date(v.lastAt).toLocaleString('sv') : '', (v.jobs || []).length])];
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map((r) => r.map(qq).join(',')).join('\n')], { type: 'text/csv' }));
+  a.download = `brankas-${(wsInfo(curWS).name || 'blast').replace(/[^\w-]+/g, '_')}-${today()}.csv`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+
+// ---------- tanda "sudah pernah di-blast" di daftar nomor ----------
+let tagT;
+function renderTagsSoon() { clearTimeout(tagT); tagT = setTimeout(renderTags, 300); }
+function renderTags() {
+  const { out } = parseList(draft.list);
+  const old = out.filter((c) => vault.has(c.p));
+  $('vsTotal').textContent = out.length;
+  $('vsOld').textContent = old.length;
+  $('vsNew').textContent = out.length - old.length;
+  const w = $('vaultWarn');
+  w.classList.toggle('hide', !old.length);
+  w.textContent = old.length ? `⚠️ ${old.length} nomor di daftar ini sudah pernah di-blast (ada di Brankas).` : '';
+  const shown = out.slice(0, 300);
+  $('tagList').innerHTML = shown.map((c) => {
+    const v = vault.get(c.p);
+    return `<div class="tl"><span>${esc(c.p)}</span><span class="nm">${esc(c.n || '')}</span>${v
+      ? `<span class="vt old" title="${esc(v.lastName || '')}">sudah di-blast${v.lastAt ? ' · ' + fmtDate(v.lastAt) : ''}${(v.jobs || []).length > 1 ? ' · ' + v.jobs.length + '×' : ''}</span>`
+      : '<span class="vt new">belum pernah</span>'}</div>`;
+  }).join('');
+  $('tagMore').textContent = out.length > 300 ? `Menampilkan 300 dari ${out.length} nomor` : '';
+  $('btnDropOld').disabled = !old.length;
+}
+$('btnDropOld').onclick = () => {
+  const lines = String(draft.list || '').split(/\r?\n/);
+  const keep = lines.filter((line) => {
+    const t = line.trim(); if (!t) return false;
+    const p = normPhone(t.split(/[,;\t]/)[0]);
+    return !vault.has(p);
+  });
+  const removed = parseList(draft.list).out.length - parseList(keep.join('\n')).out.length;
+  if (!removed) return toast('Tidak ada nomor yang sudah di-blast.', true);
+  if (!confirm(`Buang ${removed} nomor yang sudah pernah di-blast dari daftar?`)) return;
+  $('list').value = keep.join('\n'); draft.list = $('list').value; saveDraft();
+  renderCheck(); renderEstimate(); renderTags();
+  toast(`${removed} nomor dibuang dari daftar.`);
+};
+
+// ---------- Auto Save Kontak: pilihan simpan ----------
+function renderSaveMode() {
+  $$('#saveMode button').forEach((b) => b.classList.toggle('on', b.dataset.sm === (S.saveMode || 'wa')));
+}
+$$('#saveMode button').forEach((b) => (b.onclick = () => {
+  if (!canEdit()) return;
+  S.saveMode = b.dataset.sm; saveSettings(); renderSaveMode();
+}));
+const _renderSettings = renderSettings;
+renderSettings = function () { _renderSettings(); renderSaveMode(); };

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0a0e15">
 <meta name="robots" content="noindex, nofollow">
-<title>#BlastWA_Jord v5</title>
+<title>#BlastWA_Jord v5.1</title>
 <link rel="icon" href="icon.png">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -31,7 +31,7 @@
 <div id="vApp" class="hide">
 <div class="wrap">
   <header>
-    <h1>#BlastWA<span>_Jord</span> <small class="ver">v5</small></h1>
+    <h1>#BlastWA<span>_Jord</span> <small class="ver">v5.1</small></h1>
     <div class="pills">
       <div class="pill" id="clock">--.--.--</div>
       <select id="wsSel" class="pill wsel" title="Pilih workspace"></select>
@@ -100,9 +100,10 @@
   <!-- ===== KONTAK ===== -->
   <section class="view" data-view="kontak">
     <div class="grid g2">
+      <div class="col">
       <div class="card">
         <h2>👥 Daftar Nomor</h2>
-        <textarea id="list" rows="12" class="mono" placeholder="Tempel nomor, satu per baris (boleh ratusan)&#10;081234567890,Budi&#10;6285711112222,Sari&#10;08999888777"></textarea>
+        <textarea id="list" rows="10" class="mono" placeholder="Tempel nomor, satu per baris (boleh ratusan)&#10;081234567890,Budi&#10;6285711112222,Sari&#10;08999888777"></textarea>
         <div class="row-between">
           <span class="mute" id="count">0 nomor</span>
           <div class="btns-inline">
@@ -111,6 +112,32 @@
           </div>
         </div>
         <p class="hint">Format <code>nomor,nama</code> (nama boleh kosong). 08xx otomatis jadi 628xx. Duplikat &amp; nomor salah dibuang. 1 nomor = 1 pesan.</p>
+        <div id="vaultWarn" class="vwarn hide"></div>
+        <div class="vstats">
+          <div class="stat"><span>Total nomor</span><b id="vsTotal">0</b></div>
+          <div class="stat"><span>Sudah pernah di-blast</span><b class="amber" id="vsOld">0</b></div>
+          <div class="stat"><span>Belum pernah</span><b class="green" id="vsNew">0</b></div>
+        </div>
+        <div class="taglist" id="tagList"></div>
+        <div class="row-between"><span class="mute small" id="tagMore"></span><button id="btnDropOld">🗑 Buang yang sudah di-blast</button></div>
+      </div>
+
+      <div class="card">
+        <h2>📇 Auto Save Kontak <label class="swlab"><input type="checkbox" class="sw" data-s="autoSave"></label></h2>
+        <label class="first">Simpan di</label>
+        <div class="seg" id="saveMode">
+          <button data-sm="wa">💬 WhatsApp saja</button>
+          <button data-sm="device">📱 WhatsApp &amp; perangkat</button>
+        </div>
+        <p class="hint">Saat aktif, tiap nomor otomatis disimpan jadi kontak <b>sebelum</b> pesan blast dikirim. Nama kontak = nama di daftar, kalau kosong pakai nomornya. Pilihan "perangkat" ikut tersimpan ke kontak HP kalau WhatsApp kamu mendukung sinkron kontak. <span class="ro-note">🔒 hanya Admin/Master yang bisa mengubah</span></p>
+      </div>
+
+      <div class="card">
+        <div class="row-between nomt"><h2 class="nom">🔒 Brankas</h2><span class="mute" id="vaultCount">0 nomor</span></div>
+        <p class="hint" style="margin-top:0">Semua nomor yang pernah berhasil di-blast di workspace ini, terisi otomatis.</p>
+        <div class="toolbar"><input id="vaultSearch" placeholder="🔍 Cari nomor / nama..."><button class="chip blue" id="btnVaultExport">⬇ Export CSV</button></div>
+        <div class="tablewrap short"><table><thead><tr><th>Nomor</th><th>Nama</th><th>Blast terakhir</th><th>Jumlah</th></tr></thead><tbody id="vaultBody"></tbody></table></div>
+      </div>
       </div>
       <div class="col">
         <div class="card">
